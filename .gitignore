@@ -1,2 +1,3 @@
 __pycache__/
 *.pyc
+data/*/chain_1m.csv

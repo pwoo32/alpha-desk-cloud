@@ -1,6 +1,9 @@
 # SPY 0DTE market-data collector. Read-only on Robinhood: the client refuses anything but GET (plus the OAuth refresh),
 # and there is no order code in this repository. A hosted job may run at most 6 hours, so the day is two jobs.
 name: collect
+# Started on time by an outside scheduler (cron-job.org) calling the workflow_dispatch API at 09:00 and 09:15 ET with part=day:
+# GitHub's own cron below has run 5-9 hours late on this account, so it is only a back-up (a late run sees the day's
+# started_am marker and exits, or, if nothing ran that day, still does the after-close capture).
 on:
   schedule:
     - cron: "0 9 * * 1-5"       # starts 09:00 ET and waits for the open
