@@ -3,11 +3,13 @@
 
 During the session (one tick ~5 s after every minute):
   spy_1m.csv          SPY 1-minute bars (merged every tick)
-  ticks.csv           bid/ask/size/mark of every 0DTE contract within +/-$15 of SPY, every minute
-  intraday_quotes.csv full-chain snapshot (bid/ask/sizes/mark/IV/greeks/OI/volume) at 10:00, 11:00, 12:00, 13:00, 14:00, 15:00 ET
+  ticks.csv           bid/ask/size/mark/volume/OI/last trade/IV/delta of every 0DTE contract within +/-$15 of SPY, every minute
+  chain_1m/<HHMM>.csv.gz  EVERY 0DTE contract every minute, all quote fields (greeks, volume, OI, last trade, high/low); one
+                      gzipped part per push (~30 min) so nothing is rewritten and a killed job loses at most one part
+  intraday_quotes.csv full-chain snapshot (bid/ask/sizes/mark/IV/greeks/OI/volume) every 15 min, 09:45-15:45 ET
 After the close (+12 min):
-  option_bars.csv.gz  1-minute and 5-minute bars of every listed 0DTE contract
-  quotes.csv          end-of-day quote snapshot of every 0DTE contract
+  option_bars.csv.gz  1-minute and 5-minute bars (with volume) of every listed 0DTE contract
+  quotes.csv          end-of-day quote snapshot of every 0DTE contract (all fields)
   QQQ_1m.csv, IWM_1m.csv, VIX_1m.csv, SPX_1m.csv (index bars best effort)
   next_expiry_<date>_quotes.csv  next expiry, strikes within +/-$15 of spot
   SPY_quote.json, SPY_book.json
@@ -27,10 +29,12 @@ HERE = Path(__file__).resolve().parent; ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 ET = ZoneInfo("America/New_York")
 BAND = 15.0
-SNAPS = ("10:00", "11:00", "12:00", "13:00", "14:00", "15:00")
+SNAPS = tuple(f"{h:02d}:{m:02d}" for h in range(9, 16) for m in (0, 15, 30, 45) if "09:45" <= f"{h:02d}:{m:02d}" <= "15:45")
 HANDOFF = "12:45"
-TICK_COLS = ["snap_utc", "id", "strike", "type", "bid", "ask", "bid_size", "ask_size", "mark"]
-SNAP_COLS = ["snap_utc", "strike", "type", "bid", "ask", "bid_size", "ask_size", "mark", "iv", "delta", "gamma", "theta", "vega", "open_interest", "volume"]
+TICK_COLS = ["snap_utc", "id", "strike", "type", "bid", "ask", "bid_size", "ask_size", "mark", "volume", "open_interest",
+             "last_trade_price", "last_trade_size", "iv", "delta"]
+SNAP_COLS = ["snap_utc", "strike", "type", "bid", "ask", "bid_size", "ask_size", "mark", "iv", "delta", "gamma", "theta", "vega", "open_interest", "volume",
+             "last_trade_price", "last_trade_size", "high", "low", "prev_close"]
 BAR_COLS = ["ts", "open", "high", "low", "close", "volume"]
 
 
@@ -55,7 +59,10 @@ class Day:
 
 # ---------- files ----------
 def append_csv(path, cols, rows):
-    new = not Path(path).exists()
+    path = Path(path); new = not path.exists() or path.stat().st_size == 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not new:   # a file started by an older version keeps its own columns
+        with open(path, newline="") as fh: cols = next(csv.reader(fh), None) or cols
     with open(path, "a", newline="") as fh:
         w = csv.DictWriter(fh, cols, extrasaction="ignore")
         if new: w.writeheader()
@@ -93,7 +100,18 @@ def git(*a, check=True):
     return r.stdout.strip()
 
 
+def seal_chain(D):
+    """Gzip the running full-chain file into an immutable part chain_1m/<HHMM>.csv.gz (the raw file is never committed)."""
+    raw = D.dir / "chain_1m.csv"
+    if not raw.exists() or raw.stat().st_size == 0: return
+    part = D.dir / "chain_1m" / f"{datetime.now(ET).strftime('%H%M%S')}.csv.gz"; part.parent.mkdir(exist_ok=True)
+    with open(raw, "rb") as src, gzip.open(part, "wb") as dst: dst.write(src.read())
+    raw.unlink()
+
+
 def push(D, msg):
+    try: seal_chain(D)
+    except Exception as e: D.log(f"chain part failed: {e}")
     git("add", "--", str(D.dir.relative_to(ROOT)))
     if not git("diff", "--cached", "--name-only"): return
     ident = ["-c", "user.name=collector", "-c", "user.email=collector@users.noreply.github.com"]
@@ -145,8 +163,12 @@ def loop(rh, D, start, stop):
                 if i not in key: continue
                 tp, k = key[i]
                 rows.append(dict(snap_utc=utc(W), id=i, strike=f"{k:g}", type=tp, bid=f(q.get("bid_price")), ask=f(q.get("ask_price")),
-                                 bid_size=q.get("bid_size", ""), ask_size=q.get("ask_size", ""), mark=q.get("mark_price", "")))
+                                 bid_size=q.get("bid_size", ""), ask_size=q.get("ask_size", ""), mark=q.get("mark_price", ""),
+                                 volume=q.get("volume", ""), open_interest=q.get("open_interest", ""), last_trade_price=q.get("last_trade_price", ""),
+                                 last_trade_size=q.get("last_trade_size", ""), iv=q.get("implied_volatility") or "", delta=q.get("delta") or ""))
             append_csv(D.dir / "ticks.csv", TICK_COLS, rows)
+            try: append_csv(D.dir / "chain_1m.csv", SNAP_COLS, chain_rows(rh, key))   # every contract, every minute
+            except Exception as e: D.log(f"chain {hm(time.time())} failed: {e}")
             for s in SNAPS:
                 if s not in snaps and hm(time.time()) >= s:
                     snaps.add(s); D.log(f"snapshot {s}: {snapshot(rh, D, key)} contracts")
@@ -161,6 +183,10 @@ def loop(rh, D, start, stop):
 
 
 def snapshot(rh, D, key):
+    rows = chain_rows(rh, key); append_csv(D.dir / "intraday_quotes.csv", SNAP_COLS, rows); return len(rows)
+
+
+def chain_rows(rh, key):
     W = time.time(); rows = []
     for q in rh.option_quotes(list(key)):
         i = iid_of(q)
@@ -168,8 +194,10 @@ def snapshot(rh, D, key):
         tp, k = key[i]
         rows.append(dict(snap_utc=utc(W), strike=f"{k:g}", type=tp, bid=q.get("bid_price"), ask=q.get("ask_price"), bid_size=q.get("bid_size"),
                          ask_size=q.get("ask_size"), mark=q.get("mark_price"), iv=q.get("implied_volatility"), delta=q.get("delta"), gamma=q.get("gamma"),
-                         theta=q.get("theta"), vega=q.get("vega"), open_interest=q.get("open_interest"), volume=q.get("volume")))
-    append_csv(D.dir / "intraday_quotes.csv", SNAP_COLS, rows); return len(rows)
+                         theta=q.get("theta"), vega=q.get("vega"), open_interest=q.get("open_interest"), volume=q.get("volume"),
+                         last_trade_price=q.get("last_trade_price"), last_trade_size=q.get("last_trade_size"), high=q.get("high_price"),
+                         low=q.get("low_price"), prev_close=q.get("previous_close_price")))
+    return rows
 
 
 # ---------- after the close ----------
@@ -192,8 +220,10 @@ def capture(rh, D):
                 used[iv] = used.get(iv, 0) + 1
                 for b in on_day(bars, day):
                     rows[(i["strike"], i["type"], iv, b["ts"])] = dict(day=day, strike=f"{i['strike']:g}", type=i["type"], interval=iv, ts=b["ts"],
-                                                                       open=b["open"], high=b["high"], low=b["low"], close=b["close"], interpolated=int(b["interpolated"]))
-        n = write_csv(out / "option_bars.csv.gz", ["day", "strike", "type", "interval", "ts", "open", "high", "low", "close", "interpolated"], [rows[k] for k in sorted(rows)])
+                                                                       open=b["open"], high=b["high"], low=b["low"], close=b["close"], interpolated=int(b["interpolated"]),
+                                                                       volume=b["volume"])
+        n = write_csv(out / "option_bars.csv.gz", ["day", "strike", "type", "interval", "ts", "open", "high", "low", "close", "interpolated", "volume"],
+                      [rows[k] for k in sorted(rows)])
         return f"{n} rows ({used})"
     step("option_bars", option_bars)
 
@@ -204,9 +234,12 @@ def capture(rh, D):
             if not i: continue
             rows.append(dict(day=day, snap_utc=snap, strike=f"{i['strike']:g}", type=i["type"], bid=q.get("bid_price"), ask=q.get("ask_price"),
                              mark=q.get("mark_price"), iv=q.get("implied_volatility") or "", delta=q.get("delta") or "",
-                             open_interest=q.get("open_interest"), volume=q.get("volume")))
+                             open_interest=q.get("open_interest"), volume=q.get("volume"), bid_size=q.get("bid_size"), ask_size=q.get("ask_size"),
+                             last_trade_price=q.get("last_trade_price"), last_trade_size=q.get("last_trade_size"), high=q.get("high_price"),
+                             low=q.get("low_price"), prev_close=q.get("previous_close_price"), gamma=q.get("gamma"), theta=q.get("theta"), vega=q.get("vega")))
         rows.sort(key=lambda r: (float(r["strike"]), r["type"]))
-        return write_csv(out / "quotes.csv", ["day", "snap_utc", "strike", "type", "bid", "ask", "mark", "iv", "delta", "open_interest", "volume"], rows)
+        return write_csv(out / "quotes.csv", ["day", "snap_utc", "strike", "type", "bid", "ask", "mark", "iv", "delta", "open_interest", "volume", "bid_size",
+                                              "ask_size", "last_trade_price", "last_trade_size", "high", "low", "prev_close", "gamma", "theta", "vega"], rows)
     step("quotes", quotes)
 
     def spy():
