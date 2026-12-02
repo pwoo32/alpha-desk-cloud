@@ -292,6 +292,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--part", choices=["am", "pm", "capture"], required=True); ap.add_argument("--day"); a = ap.parse_args()
     now = datetime.now(ET); day = a.day or now.strftime("%Y-%m-%d")
     if now.weekday() >= 5 and not a.day: print("weekend"); return
+    git("pull", "-q", "--rebase", "origin", "main", check=False)   # start from the latest main (earlier jobs pushed today's files)
     D = Day(day); marker = f"data/{day}/started_{a.part}.txt"
     if a.part != "capture" and on_origin(marker):
         print(f"{marker} is already on main: this part already ran today"); return

@@ -37,6 +37,7 @@ jobs:
       market_open: ${{ steps.run.outputs.market_open }}
     steps:
       - uses: actions/checkout@v4
+        with: { ref: main }   # latest data, not the commit the run started from (else the pm job's files clash with the am job's pushes)
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -q requests cryptography
@@ -50,6 +51,7 @@ jobs:
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
+        with: { ref: main }   # latest data, not the commit the run started from (else the pm job's files clash with the am job's pushes)
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -q requests cryptography
@@ -61,6 +63,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with: { ref: main }   # latest data, not the commit the run started from (else the pm job's files clash with the am job's pushes)
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -q requests cryptography
