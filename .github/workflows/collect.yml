@@ -57,6 +57,42 @@ jobs:
       - run: pip install -q requests cryptography
       - run: python collector/state.py pull
       - run: python collector/collect.py --part pm
+  # Paper-only strategy runner from the PRIVATE repo pwoo32/alpha-desk (nothing about it lives here). It reads this repo's 'live'
+  # branch every minute and writes its paper ledger to the private repo. Skipped until the secret ALPHA_DESK_DEPLOY_KEY exists
+  # (set by alpha-desk's auto/paper_cloud_setup.py). Its output is kept off this public log.
+  paper_am:
+    if: github.event_name == 'schedule' || inputs.part == 'day'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env: { DEPLOY_KEY: "${{ secrets.ALPHA_DESK_DEPLOY_KEY }}", GITHUB_TOKEN: "${{ github.token }}" }
+    steps:
+      - if: env.DEPLOY_KEY != ''
+        uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - if: env.DEPLOY_KEY != ''
+        run: |
+          mkdir -p ~/.ssh && printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -q github.com >> ~/.ssh/known_hosts 2>/dev/null
+          git clone -q --depth 50 git@github.com:pwoo32/alpha-desk.git "$RUNNER_TEMP/p"
+          cd "$RUNNER_TEMP/p" && pip install -q numpy pandas requests >/dev/null
+          if python live/top_paper.py loop --until 12:50 > "$RUNNER_TEMP/p.log" 2>&1; then echo "paper runner done"; else echo "paper runner stopped with an error (details in the private repo)"; fi
+  paper_pm:
+    needs: paper_am
+    if: always() && (github.event_name == 'schedule' || inputs.part == 'day')
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env: { DEPLOY_KEY: "${{ secrets.ALPHA_DESK_DEPLOY_KEY }}", GITHUB_TOKEN: "${{ github.token }}" }
+    steps:
+      - if: env.DEPLOY_KEY != ''
+        uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - if: env.DEPLOY_KEY != ''
+        run: |
+          mkdir -p ~/.ssh && printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -q github.com >> ~/.ssh/known_hosts 2>/dev/null
+          git clone -q --depth 50 git@github.com:pwoo32/alpha-desk.git "$RUNNER_TEMP/p"
+          cd "$RUNNER_TEMP/p" && pip install -q numpy pandas requests >/dev/null
+          if python live/top_paper.py loop --until 16:10 > "$RUNNER_TEMP/p.log" 2>&1; then echo "paper runner done"; else echo "paper runner stopped with an error (details in the private repo)"; fi
   manual:
     if: github.event_name == 'workflow_dispatch' && inputs.part != 'day'
     runs-on: ubuntu-latest
