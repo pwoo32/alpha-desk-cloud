@@ -160,10 +160,10 @@ def _push(D, msg):
     ident = ["-c", "user.name=collector", "-c", "user.email=collector@users.noreply.github.com"]
     git(*ident, "commit", "-q", "-m", msg)
     for k in range(4):
-        try:
-            git("pull", "-q", "--rebase", "origin", "main"); git("push", "-q", "origin", "HEAD:main"); return
+        try:   # the rebase needs an identity too once someone else has pushed to main (a merged PR during the session)
+            git(*ident, "pull", "-q", "--rebase", "origin", "main"); git("push", "-q", "origin", "HEAD:main"); return
         except Exception as e:
-            D.log(f"push attempt {k + 1} failed: {e}"); time.sleep(10 * (k + 1))
+            D.log(f"push attempt {k + 1} failed: {e}"); git("rebase", "--abort", check=False); time.sleep(10 * (k + 1))
     D.log(f"PUSH FAILED for '{msg}' (kept locally; the next push carries it)")
 
 
