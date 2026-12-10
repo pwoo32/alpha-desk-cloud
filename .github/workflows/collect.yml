@@ -77,22 +77,26 @@ jobs:
       - run: python3 collector/watch.py pm
         env: { GITHUB_TOKEN: "${{ github.token }}" }
   # Paper-only strategy runner from the PRIVATE repo pwoo32/alpha-desk (nothing about it lives here). It reads this repo's 'live'
-  # branch every minute and writes its paper ledger to the private repo. Skipped until the secret ALPHA_DESK_DEPLOY_KEY exists
-  # (set by alpha-desk's auto/paper_cloud_setup.py). Its output is kept off this public log.
+  # branch every minute and writes its paper ledger to the private repo. Skipped until the secret ALPHA_DESK_TOKEN (a fine-grained token)
+  # or ALPHA_DESK_DEPLOY_KEY (alpha-desk's auto/paper_cloud_setup.py) exists. Its output is kept off this public log.
   paper_am:
     if: github.event_name == 'schedule' || inputs.part == 'day'
     runs-on: ubuntu-latest
     timeout-minutes: 340
-    env: { DEPLOY_KEY: "${{ secrets.ALPHA_DESK_DEPLOY_KEY }}", GITHUB_TOKEN: "${{ github.token }}" }
+    env: { DEPLOY_KEY: "${{ secrets.ALPHA_DESK_DEPLOY_KEY }}", PAPER_TOKEN: "${{ secrets.ALPHA_DESK_TOKEN }}", GITHUB_TOKEN: "${{ github.token }}" }
     steps:
-      - if: env.DEPLOY_KEY != ''
+      - if: env.DEPLOY_KEY != '' || env.PAPER_TOKEN != ''
         uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - if: env.DEPLOY_KEY != ''
+      - if: env.DEPLOY_KEY != '' || env.PAPER_TOKEN != ''
         run: |
-          mkdir -p ~/.ssh && printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -q github.com >> ~/.ssh/known_hosts 2>/dev/null
-          git clone -q --depth 50 git@github.com:pwoo32/alpha-desk.git "$RUNNER_TEMP/p"
+          if [ -n "$PAPER_TOKEN" ]; then   # fine-grained token (Contents read/write on pwoo32/alpha-desk only), made in the browser
+            git clone -q --depth 50 "https://x-access-token:${PAPER_TOKEN}@github.com/pwoo32/alpha-desk.git" "$RUNNER_TEMP/p"
+          else
+            mkdir -p ~/.ssh && printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+            ssh-keyscan -q github.com >> ~/.ssh/known_hosts 2>/dev/null
+            git clone -q --depth 50 git@github.com:pwoo32/alpha-desk.git "$RUNNER_TEMP/p"
+          fi
           cd "$RUNNER_TEMP/p" && pip install -q numpy pandas requests >/dev/null
           if python live/top_paper.py loop --until 12:50 > "$RUNNER_TEMP/p.log" 2>&1; then echo "paper runner done"; else echo "paper runner stopped with an error (details in the private repo)"; fi
   paper_pm:
@@ -100,16 +104,20 @@ jobs:
     if: always() && (github.event_name == 'schedule' || inputs.part == 'day')
     runs-on: ubuntu-latest
     timeout-minutes: 340
-    env: { DEPLOY_KEY: "${{ secrets.ALPHA_DESK_DEPLOY_KEY }}", GITHUB_TOKEN: "${{ github.token }}" }
+    env: { DEPLOY_KEY: "${{ secrets.ALPHA_DESK_DEPLOY_KEY }}", PAPER_TOKEN: "${{ secrets.ALPHA_DESK_TOKEN }}", GITHUB_TOKEN: "${{ github.token }}" }
     steps:
-      - if: env.DEPLOY_KEY != ''
+      - if: env.DEPLOY_KEY != '' || env.PAPER_TOKEN != ''
         uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - if: env.DEPLOY_KEY != ''
+      - if: env.DEPLOY_KEY != '' || env.PAPER_TOKEN != ''
         run: |
-          mkdir -p ~/.ssh && printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -q github.com >> ~/.ssh/known_hosts 2>/dev/null
-          git clone -q --depth 50 git@github.com:pwoo32/alpha-desk.git "$RUNNER_TEMP/p"
+          if [ -n "$PAPER_TOKEN" ]; then   # fine-grained token (Contents read/write on pwoo32/alpha-desk only), made in the browser
+            git clone -q --depth 50 "https://x-access-token:${PAPER_TOKEN}@github.com/pwoo32/alpha-desk.git" "$RUNNER_TEMP/p"
+          else
+            mkdir -p ~/.ssh && printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+            ssh-keyscan -q github.com >> ~/.ssh/known_hosts 2>/dev/null
+            git clone -q --depth 50 git@github.com:pwoo32/alpha-desk.git "$RUNNER_TEMP/p"
+          fi
           cd "$RUNNER_TEMP/p" && pip install -q numpy pandas requests >/dev/null
           if python live/top_paper.py loop --until 16:10 > "$RUNNER_TEMP/p.log" 2>&1; then echo "paper runner done"; else echo "paper runner stopped with an error (details in the private repo)"; fi
   manual:
