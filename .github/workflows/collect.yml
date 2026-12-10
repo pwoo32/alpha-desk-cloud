@@ -57,6 +57,25 @@ jobs:
       - run: pip install -q requests cryptography
       - run: python collector/state.py pull
       - run: python collector/collect.py --part pm
+  watch_am:   # fails (GitHub emails the owner) if the collector stops delivering during the session
+    if: github.event_name == 'schedule' || inputs.part == 'day'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main, sparse-checkout: collector }
+      - run: python3 collector/watch.py am
+        env: { GITHUB_TOKEN: "${{ github.token }}" }
+  watch_pm:
+    needs: watch_am
+    if: always() && (github.event_name == 'schedule' || inputs.part == 'day')
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main, sparse-checkout: collector }
+      - run: python3 collector/watch.py pm
+        env: { GITHUB_TOKEN: "${{ github.token }}" }
   # Paper-only strategy runner from the PRIVATE repo pwoo32/alpha-desk (nothing about it lives here). It reads this repo's 'live'
   # branch every minute and writes its paper ledger to the private repo. Skipped until the secret ALPHA_DESK_DEPLOY_KEY exists
   # (set by alpha-desk's auto/paper_cloud_setup.py). Its output is kept off this public log.

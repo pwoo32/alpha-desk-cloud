@@ -345,9 +345,14 @@ def main():
         # GitHub's cron can fire many hours late; a run that starts before 08:30 ET belongs to an earlier day. Exiting here (with
         # no marker) keeps it from claiming today and blocking the real 09:00 start (Dec 10: a midnight run did exactly that).
         print(f"{now.strftime('%H:%M')} ET is before 08:30: a late start from an earlier day; exiting without a marker"); return
-    D = Day(day); marker = f"data/{day}/started_{a.part}.txt"
-    if a.part != "capture" and on_origin(marker):
-        print(f"{marker} is already on main: this part already ran today"); return
+    D = Day(day)
+    # No "already started" lock: GitHub runs one collector at a time (concurrency group), so when this run gets here no other
+    # collector is alive. A run whose part is over has nothing to do (am: loop() ticks from max(start, now) to the hand-off;
+    # pm: the day's capture is already on main), and a run that replaces a dead one simply resumes ticking from now.
+    if a.part == "pm" and on_origin(f"data/{day}/capture_done.txt"):
+        print(f"data/{day}/capture_done.txt is already on main: the day is complete"); return
+    if a.part == "am" and now.strftime("%H:%M") >= HANDOFF:
+        print("past the hand-off: nothing to tick in the am part; the pm part takes over")
     from rh import RH, AuthError
     try:
         rh = RH(); rh.refresh()
