@@ -341,6 +341,10 @@ def main():
     now = datetime.now(ET); day = a.day or now.strftime("%Y-%m-%d")
     if now.weekday() >= 5 and not a.day: print("weekend"); return
     git("pull", "-q", "--rebase", "origin", "main", check=False)   # start from the latest main (earlier jobs pushed today's files)
+    if a.part != "capture" and not a.day and now.strftime("%H:%M") < "08:30":
+        # GitHub's cron can fire many hours late; a run that starts before 08:30 ET belongs to an earlier day. Exiting here (with
+        # no marker) keeps it from claiming today and blocking the real 09:00 start (Dec 10: a midnight run did exactly that).
+        print(f"{now.strftime('%H:%M')} ET is before 08:30: a late start from an earlier day; exiting without a marker"); return
     D = Day(day); marker = f"data/{day}/started_{a.part}.txt"
     if a.part != "capture" and on_origin(marker):
         print(f"{marker} is already on main: this part already ran today"); return
