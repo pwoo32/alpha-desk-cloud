@@ -343,11 +343,11 @@ def main():
     git("pull", "-q", "--rebase", "origin", "main", check=False)   # start from the latest main (earlier jobs pushed today's files)
     D = Day(day); marker = f"data/{day}/started_{a.part}.txt"
     if a.part != "capture" and on_origin(marker):
-        # An early scheduled AM job may write its marker hours before the open, then time out
-        # before it collects a tick. Allow a later dispatch to resume when no session data exists.
-        if a.part != "am" or on_origin(f"data/{day}/ticks.csv"):
+        # AM can resume after an early timeout, or continue after a partial run; the PM marker
+        # means the full-day workflow already handed off and no more AM session is needed.
+        if a.part != "am" or on_origin(f"data/{day}/started_pm.txt"):
             print(f"{marker} is already on main: this part already ran today"); return
-        print(f"{marker} exists but no published ticks do; resuming AM collection")
+        print(f"{marker} exists and PM has not started; resuming AM collection")
     from rh import RH, AuthError
     try:
         rh = RH(); rh.refresh()
