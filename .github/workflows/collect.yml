@@ -32,7 +32,7 @@ jobs:
   am:
     if: github.event_name == 'schedule' || inputs.part == 'day'
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 360
     outputs:
       market_open: ${{ steps.run.outputs.market_open }}
     steps:
