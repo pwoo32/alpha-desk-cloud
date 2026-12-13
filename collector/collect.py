@@ -31,6 +31,11 @@ ET = ZoneInfo("America/New_York")
 BAND = 15.0
 SNAPS = tuple(f"{h:02d}:{m:02d}" for h in range(9, 16) for m in (0, 15, 30, 45) if "09:45" <= f"{h:02d}:{m:02d}" <= "15:45")
 HANDOFF = "12:45"
+# A part may only START inside its window. GitHub's cron has fired up to ~20 h late, e.g. Thursday's 09:00 run at 02:00 Friday:
+# an AM part started then sat waiting for the open and was killed by the job time limit at 07:00, its PM part was killed at noon,
+# and their started_* markers made the real 09:00 run skip the whole day (Dec 11, 2026: no data). Too early -> exit, no marker.
+AM_EARLIEST = "07:30"   # the AM job (360 min) started now still reaches the 12:45 handoff
+PM_EARLIEST = "11:30"   # the PM job (300 min) started now still reaches the after-close capture (16:12)
 TICK_COLS = ["snap_utc", "id", "strike", "type", "bid", "ask", "bid_size", "ask_size", "mark", "volume", "open_interest",
              "last_trade_price", "last_trade_size", "iv", "delta"]
 SNAP_COLS = ["snap_utc", "strike", "type", "bid", "ask", "bid_size", "ask_size", "mark", "iv", "delta", "gamma", "theta", "vega", "open_interest", "volume",
@@ -342,12 +347,21 @@ def main():
     if now.weekday() >= 5 and not a.day: print("weekend"); return
     git("pull", "-q", "--rebase", "origin", "main", check=False)   # start from the latest main (earlier jobs pushed today's files)
     D = Day(day); marker = f"data/{day}/started_{a.part}.txt"
-    if a.part != "capture" and on_origin(marker):
-        # AM can resume after an early timeout, or continue after a partial run; the PM marker
-        # means the full-day workflow already handed off and no more AM session is needed.
-        if a.part != "am" or on_origin(f"data/{day}/started_pm.txt"):
-            print(f"{marker} is already on main: this part already ran today"); return
-        print(f"{marker} exists and PM has not started; resuming AM collection")
+    if a.part != "capture":
+        earliest = AM_EARLIEST if a.part == "am" else PM_EARLIEST
+        if now.strftime("%H:%M") < earliest:
+            print(f"{a.part} started at {now.strftime('%H:%M')} ET, before {earliest} (a late or early trigger): it would be killed by the "
+                  f"job time limit before it finished, so it exits without a start marker and leaves the day to the on-time run"); return
+        if on_origin(f"data/{day}/capture_done.txt"):
+            print(f"{day} is already captured: nothing to do"); return
+    if a.part == "am" and now.strftime("%H:%M") >= HANDOFF and on_origin(marker) and on_origin(f"data/{day}/started_pm.txt"):
+        # The PM part already started once. Hand straight to PM again (it resumes the afternoon and does the capture if it was cut short).
+        print(f"{marker} and started_pm.txt are on main: handing to PM")
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as fh: fh.write("market_open=true\n")
+        return
+    if a.part == "am" and on_origin(marker):
+        print(f"{marker} exists and it is before the {HANDOFF} handoff; resuming AM collection")
     from rh import RH, AuthError
     try:
         rh = RH(); rh.refresh()

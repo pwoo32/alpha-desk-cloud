@@ -2,8 +2,9 @@
 # and there is no order code in this repository. A hosted job may run at most 6 hours, so the day is two jobs.
 name: collect
 # Started on time by an outside scheduler (cron-job.org) calling the workflow_dispatch API at 09:00 and 09:15 ET with part=day:
-# GitHub's own cron below has run 5-9 hours late on this account, so it is only a back-up (a late run sees the day's
-# started_am marker and exits, or, if nothing ran that day, still does the after-close capture).
+# GitHub's own cron below has run 5-20 hours late on this account, so it is only a back-up: a run that lands before 07:30 ET
+# (e.g. the previous day's cron at 02:00) exits at once without leaving a start marker; a late run the same evening still does
+# the after-close capture if nothing ran that day.
 on:
   schedule:
     - cron: "0 9 * * 1-5"       # starts 09:00 ET and waits for the open
@@ -29,6 +30,19 @@ env:
   COLLECTOR_STATE: "1"
   PYTHONUNBUFFERED: "1"
 jobs:
+  # A late GitHub cron (it has fired ~17 h late, e.g. Thursday's 09:00 at 02:00 Friday) must not start the paper jobs: they would
+  # sit for hours and hold the 'robinhood' concurrency group, so the on-time 09:00 dispatch would wait behind them.
+  # The collector parts check their own start window in collect.py.
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      paper: ${{ steps.t.outputs.paper }}
+    steps:
+      - id: t
+        run: |
+          now=$(TZ=America/New_York date +%H%M); dow=$(TZ=America/New_York date +%u)
+          if [ "${{ github.event_name }}" != schedule ] || { [ "$dow" -le 5 ] && [ "$now" -ge 0730 ] && [ "$now" -lt 1500 ]; }; then
+            echo "paper=true" >> "$GITHUB_OUTPUT"; else echo "scheduled run at $now ET (day $dow) is outside 07:30-15:00 ET: paper jobs skipped"; fi
   am:
     if: github.event_name == 'schedule' || inputs.part == 'day'
     runs-on: ubuntu-latest
@@ -61,7 +75,8 @@ jobs:
   # branch every minute and writes its paper ledger to the private repo. Skipped until the secret ALPHA_DESK_DEPLOY_KEY exists
   # (set by alpha-desk's auto/paper_cloud_setup.py). Its output is kept off this public log.
   paper_am:
-    if: github.event_name == 'schedule' || inputs.part == 'day'
+    needs: gate
+    if: needs.gate.outputs.paper == 'true' && (github.event_name == 'schedule' || inputs.part == 'day')
     runs-on: ubuntu-latest
     timeout-minutes: 340
     env: { DEPLOY_KEY: "${{ secrets.ALPHA_DESK_DEPLOY_KEY }}", GITHUB_TOKEN: "${{ github.token }}" }
@@ -77,8 +92,8 @@ jobs:
           cd "$RUNNER_TEMP/p" && pip install -q numpy pandas requests >/dev/null
           if python live/top_paper.py loop --until 12:50 > "$RUNNER_TEMP/p.log" 2>&1; then echo "paper runner done"; else echo "paper runner stopped with an error (details in the private repo)"; fi
   paper_pm:
-    needs: paper_am
-    if: always() && (github.event_name == 'schedule' || inputs.part == 'day')
+    needs: [gate, paper_am]
+    if: always() && needs.gate.outputs.paper == 'true' && (github.event_name == 'schedule' || inputs.part == 'day')
     runs-on: ubuntu-latest
     timeout-minutes: 340
     env: { DEPLOY_KEY: "${{ secrets.ALPHA_DESK_DEPLOY_KEY }}", GITHUB_TOKEN: "${{ github.token }}" }
