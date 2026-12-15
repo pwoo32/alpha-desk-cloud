@@ -72,7 +72,8 @@ jobs:
       - run: python collector/state.py pull
       - run: python collector/collect.py --part pm
   watch_am:   # fails (GitHub emails the owner) if the collector stops delivering during the session
-    if: github.event_name == 'schedule' || inputs.part == 'day'
+    needs: gate
+    if: needs.gate.outputs.paper == 'true' && (github.event_name == 'schedule' || inputs.part == 'day')
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -81,8 +82,8 @@ jobs:
       - run: python3 collector/watch.py am
         env: { GITHUB_TOKEN: "${{ github.token }}" }
   watch_pm:
-    needs: watch_am
-    if: always() && (github.event_name == 'schedule' || inputs.part == 'day')
+    needs: [gate, watch_am]
+    if: always() && needs.gate.outputs.paper == 'true' && (github.event_name == 'schedule' || inputs.part == 'day')
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
