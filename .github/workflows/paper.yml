@@ -1,0 +1,25 @@
+# Manual (and back-up) start of the paper-only runner from the private repo pwoo32/alpha-desk, separate from the collector so it can be
+# started mid-session without queueing behind the collector's 'robinhood' concurrency group. Normally collect.yml's paper_am/paper_pm run it.
+# The runner keeps one copy per day (heartbeat), so starting this while another copy trades makes it exit at once.
+name: paper
+on:
+  workflow_dispatch:
+    inputs:
+      until:
+        description: "ET end time of this job (16:10 = through the close)"
+        default: "16:10"
+permissions:
+  contents: read
+concurrency: { group: paper, cancel-in-progress: false }
+jobs:
+  paper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env: { PAPER_TOKEN: "${{ secrets.ALPHA_DESK_TOKEN }}", GITHUB_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: |
+          git clone -q --depth 50 "https://x-access-token:${PAPER_TOKEN}@github.com/pwoo32/alpha-desk.git" "$RUNNER_TEMP/p"
+          cd "$RUNNER_TEMP/p" && pip install -q numpy pandas requests >/dev/null
+          if python live/top_paper.py loop --until "${{ inputs.until }}" > "$RUNNER_TEMP/p.log" 2>&1; then echo "paper runner done"; else echo "paper runner stopped with an error (details in the private repo)"; fi
