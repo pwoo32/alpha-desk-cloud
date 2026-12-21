@@ -1,0 +1,12 @@
+{
+ "option_bars": "161928 rows ({'minute': 346, '5minute': 346})",
+ "quotes": 346,
+ "spy_1m": "390 bars (minute)",
+ "QQQ_1m": 390,
+ "IWM_1m": 390,
+ "VIX_1m": 390,
+ "SPX_1m": 390,
+ "next_expiry": 60,
+ "spy_quote": "ok",
+ "spy_book": "ok"
+}
