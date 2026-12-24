@@ -1,0 +1,79 @@
+name: Collector integration
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        type: choice
+        options: [replay, fallback]
+        default: replay
+  schedule:
+    - cron: '45 16,18,22 * * 1-5'
+      timezone: America/New_York
+    - cron: '0 7 * * 2-6'
+      timezone: America/New_York
+    - cron: '20 9 * * 1-5'
+      timezone: America/New_York
+    - cron: '0 10,11 * * 1-5'
+      timezone: America/New_York
+    - cron: '30 12 * * 1-5'
+      timezone: America/New_York
+permissions:
+  contents: read
+env:
+  REPLAY: ${{ inputs.check == 'replay' || github.event.schedule == '45 16,18,22 * * 1-5' || github.event.schedule == '0 7 * * 2-6' }}
+concurrency:
+  group: collector-test-${{ inputs.check == 'replay' || github.event.schedule == '45 16,18,22 * * 1-5' || github.event.schedule == '0 7 * * 2-6' }}
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'pwoo32/alpha-desk-cloud' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q numpy pandas requests
+      - if: env.REPLAY == 'true'
+        uses: actions/checkout@v4
+        with: { ref: main, path: cloud, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: pwoo32/alpha-desk
+          ref: main
+          path: consumer
+          fetch-depth: 50
+          token: ${{ secrets.ALPHA_DESK_TOKEN }}
+      - working-directory: consumer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exec 3>&1 >"$RUNNER_TEMP/consumer.log" 2>&1
+          if [[ "$REPLAY" == true ]]; then
+            bash auto/check_collector.sh ../cloud
+          else
+            python live/top_paper.py loop --until 12:50
+          fi
+  afternoon:
+    needs: check
+    if: always() && !cancelled() && github.repository == 'pwoo32/alpha-desk-cloud' && github.ref == 'refs/heads/main' && (inputs.check == 'fallback' || contains(fromJSON('["20 9 * * 1-5","0 10,11 * * 1-5","30 12 * * 1-5"]'), github.event.schedule))
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q numpy pandas requests
+      - uses: actions/checkout@v4
+        with:
+          repository: pwoo32/alpha-desk
+          ref: main
+          path: consumer
+          fetch-depth: 50
+          token: ${{ secrets.ALPHA_DESK_TOKEN }}
+      - working-directory: consumer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exec 3>&1 >"$RUNNER_TEMP/consumer.log" 2>&1
+          python live/top_paper.py loop --until 16:10
