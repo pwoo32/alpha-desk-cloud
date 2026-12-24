@@ -13,3 +13,6 @@
 12:30:06 snapshot 12:30: 398 contracts
 12:45:06 snapshot 12:45: 398 contracts
 12:45:06 loop done at 12:45 (0 tick errors)
+12:45:36 398 0DTE contracts; ticking 12:45-13:00 ET
+13:00:05 snapshot 13:00: 398 contracts
+13:00:05 loop done at 13:00 (0 tick errors)
