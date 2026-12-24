@@ -16,3 +16,14 @@
 12:45:36 398 0DTE contracts; ticking 12:45-13:00 ET
 13:00:05 snapshot 13:00: 398 contracts
 13:00:05 loop done at 13:00 (0 tick errors)
+13:12:00 capture: 398 0DTE contracts listed for 2026-12-24
+13:12:18 capture option_bars: 100296 rows ({'minute': 398, '5minute': 398})
+13:12:18 capture quotes: 398
+13:12:18 capture spy_1m: 210 bars (minute)
+13:12:18 capture QQQ_1m: 210
+13:12:18 capture IWM_1m: 210
+13:12:19 capture VIX_1m: 390
+13:12:19 capture SPX_1m: 390
+13:12:19 capture next_expiry: 60
+13:12:19 capture spy_quote: ok
+13:12:19 capture spy_book: ok
