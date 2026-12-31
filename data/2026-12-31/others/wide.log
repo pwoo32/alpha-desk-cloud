@@ -18,3 +18,4 @@
 12:56:23 {'sets': ['QQQ_2026-12-31', 'QQQ_2027-01-04', 'IWM_2026-12-31', 'IWM_2027-01-04'], 'contracts': 1380}
 12:56:57 sweep 1 took 33.9s, gap 2.00s, batch 100, 429s 0
 13:13:04 sweep 31 took 30.0s, gap 1.28s, batch 100, 429s 0
+13:28:12 sweep 61 took 30.0s, gap 1.00s, batch 100, 429s 0
