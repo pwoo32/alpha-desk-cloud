@@ -10,7 +10,7 @@
   "/indexes/ VIX1D: HTTP 404 https://api.robinhood.com/indexes/: {\"detail\":\"Not ",
   "/indexes/ VIX9D: HTTP 404 https://api.robinhood.com/indexes/: {\"detail\":\"Not ",
   "/indexes/ VIX3M: HTTP 404 https://api.robinhood.com/indexes/: {\"detail\":\"Not ",
-  "/marketdata/indexes/values/v1/ ['ids']: ok {\"status\": \"SUCCESS\", \"data\": [{\"status\": \"SUCCESS\", \"data\": {\"value\": \"17.6\", \"venue_timestamp\": \"2026-12-31T09:58:16.3769-05:00\", \"symbol\": \"VIX\", \"instrument_id\": \"3b912aa2-88f9-4682-8ae3-e39520bdf"
+  "/marketdata/indexes/values/v1/ ['ids']: ok {\"status\": \"SUCCESS\", \"data\": [{\"status\": \"SUCCESS\", \"data\": {\"value\": \"17.54\", \"venue_timestamp\": \"2026-12-31T10:06:46.2392-05:00\", \"symbol\": \"VIX\", \"instrument_id\": \"3b912aa2-88f9-4682-8ae3-e39520bd"
  ],
  "index_meta": {
   "VIX": {
@@ -81,5 +81,5 @@
   }
  ],
  "spx_0dte_contracts": 1280,
- "started": "2026-12-31T14:58:46.650Z"
+ "started": "2026-12-31T15:07:16.872Z"
 }
