@@ -1,0 +1,4 @@
+10:00:45 spy0 starting; until 12:55 ET; branch wide-data/spy0b
+10:00:49 SPY 2026-12-31: 650 contracts
+10:00:55 sweep 1 took 5.6s, gap 0.50s, batch 100, 429s 0
+10:05:55 sweep 31 took 10.0s, gap 0.50s, batch 100, 429s 0
