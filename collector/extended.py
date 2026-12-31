@@ -11,6 +11,7 @@ and index values:
 5 h 45 min, then dispatches collect.yml part=ext again (GitHub's cron runs hours late, so each job starts the next). It never
 refreshes the Robinhood token (the day job owns that): on a 401 it re-reads the token the day job saved.
 Files: release data-<session day> as ext__<HHMMSS>.tar (equity, book, index, requests, log).
+(It lives in its own job, not in collect.py's process, because the day job owns the token and the 6 h job limit.)
 
 The ramp tools used to measure Robinhood's limits on 2026-12-31 are kept below: `fast0` (0DTE sweeps 3 s -> 0.5 s) and `chains`.
 """
