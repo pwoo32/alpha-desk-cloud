@@ -37,3 +37,5 @@
 12:40:27 sweep 991 took 10.0s, gap 0.25s, batch 100, 429s 0
 12:45:30 sweep 1021 took 10.0s, gap 0.25s, batch 100, 429s 0
 12:46:41 401: picked up the main collector's newer token
+12:50:33 sweep 1051 took 10.0s, gap 0.25s, batch 100, 429s 0
+12:55:03 spy0 done: 1078 sweeps, 0 errors, 0 throttles
