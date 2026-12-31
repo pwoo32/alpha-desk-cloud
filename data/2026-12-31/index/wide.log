@@ -24,3 +24,5 @@
 12:25:25 sweep 541 took 15.0s, gap 1.00s, batch 100, 429s 0
 12:32:57 sweep 571 took 15.0s, gap 1.00s, batch 100, 429s 0
 12:40:31 sweep 601 took 15.0s, gap 1.00s, batch 100, 429s 0
+12:46:42 401: picked up the main collector's newer token
+12:48:03 sweep 631 took 15.0s, gap 1.00s, batch 100, 429s 0
