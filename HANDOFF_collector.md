@@ -27,14 +27,12 @@ strict check.
 
 ## Remaining steps (in order)
 1. After PR 9 (claude/first-seen-bars) merges tonight: rebase/merge main into the branch.
-2. Carry today's rates into streams.py SPEC (see the commit after this note if it exists): spy_0dte 0.5-1 s with parallel batches of
-   200, all SPY expirations at gap 0.2 s, index-option and stock chains streams. Write rows straight to gzip instead of buffering
-   5 min (memory at these rates). One runner = one IP: today's 35 req/s were spread over ~12 runners; the 429 logic backs off
-   low priorities first if one IP gets limited.
-3. Extended hours: Robinhood trades SPY etc. 24/5 (equity quotes with bounds=24_5). Options only 09:30-16:15. Add a job chain that
-   re-dispatches itself (workflow_dispatch from the job, GitHub cron runs hours late): 16:16-20:00, 20:00-02:00, 02:00-08:00,
-   08:00-09:29 for equity quotes + SPY book (fast.py ext is the working prototype). Add those hours to check.py.
-4. Delete the trial files before opening the PR: collector/wide.py, collector/fast.py (or keep ext as a part), collector/fold_trial_day.py,
+2. DONE (commit "Carry Dec 31's rates..."): streams.py at Dec 31's rates (0DTE 0.5 s parallel, all chains back to back), streaming
+   gzip writes, one tar per 5 min in the release + uploads.csv. Tested against a mock (0DTE 120 sweeps/min, ~170 MB RAM).
+   Risk to watch Monday: one runner = one IP; Dec 31's 35 req/s were spread over ~12 runners. 429s back off low priorities first.
+3. DONE: collector/extended.py + collect.yml part=ext: after hours 16:16-20:00, overnight 20:00-04:00, premarket 07:00-09:15,
+   self-dispatching chain started by the pm job and a Sunday 20:00 cron. Not yet in check.py (TODO: add ext hours to the check).
+4. Delete the trial files before opening the PR: collector/wide.py, collector/fold_trial_day.py (fast.py became extended.py: keep),
    .github/workflows/{wide,wide-index,wide-spy0b,fast}.yml. Delete branches wide-data/* after the fold job's manifest is verified.
 5. Open ONE PR to main for Philip (PR body must start with the attribution lines in the project instructions), merge before Jan 4 09:00 ET.
 6. Monday: run Actions > collect > Run workflow (selftest) before the open; after the close read data/2026-01-04/completeness.md.
