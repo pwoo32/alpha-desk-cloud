@@ -26,3 +26,4 @@
 12:40:31 sweep 601 took 15.0s, gap 1.00s, batch 100, 429s 0
 12:46:42 401: picked up the main collector's newer token
 12:48:03 sweep 631 took 15.0s, gap 1.00s, batch 100, 429s 0
+12:55:06 index done: 659 sweeps, 0 errors, 0 throttles
