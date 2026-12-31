@@ -85,13 +85,24 @@ def on_day(bars, day):
     return [b for b in bars if datetime.fromisoformat(b["ts"].replace("Z", "+00:00")).astimezone(ET).strftime("%Y-%m-%d") == day]
 
 
+SEEN_COLS = ["fetched_utc"] + BAR_COLS
+
+
 def merge_bars(path, bars):
-    """Merge regular-session bars into a ts,open,high,low,close,volume CSV (keeps earlier rows)."""
+    """Merge regular-session bars into a ts,open,high,low,close,volume CSV (keeps earlier rows; a newer version of a bar replaces it).
+    Every version of every bar is also appended, with the time it was fetched, to <name>_seen.csv next to it, so a replay can rebuild
+    exactly what was known at any moment (Robinhood sometimes rewrites an old minute bar hours later)."""
     rows = {r["ts"]: r for r in csv.DictReader(open(path))} if Path(path).exists() else {}
+    seen, now = [], utc(time.time())
     for b in bars:
         if b["interpolated"] or b["session"] != "reg" or b["volume"] <= 0 or min(b["open"], b["high"], b["low"], b["close"]) <= 0: continue
-        rows[b["ts"]] = {k: b[k] for k in BAR_COLS}
+        new = {k: b[k] for k in BAR_COLS}; old = rows.get(b["ts"])
+        if old is None or any(abs(float(old[k]) - float(new[k])) > 1e-9 for k in BAR_COLS[1:]): seen.append(dict(new, fetched_utc=now))
+        rows[b["ts"]] = new
     write_csv(path, BAR_COLS, [rows[k] for k in sorted(rows)])
+    if seen:
+        try: append_csv(Path(path).with_name(Path(path).stem + "_seen.csv"), SEEN_COLS, seen)
+        except Exception as e: print(f"could not write first-seen bars: {e}", file=sys.stderr, flush=True)
     return len(rows)
 
 
