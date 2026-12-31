@@ -41,9 +41,9 @@ def et_hm(): return datetime.now(ET).strftime("%H:%M")
 
 
 class Wide:
-    def __init__(self, worker, day):
+    def __init__(self, worker, day, tag=""):
         self.w, self.day = worker, day
-        self.dir = OUT / "data" / day / worker; self.dir.mkdir(parents=True, exist_ok=True)
+        self.dir = OUT / "data" / day / (worker + tag); self.dir.mkdir(parents=True, exist_ok=True)
         self.rh = RH(); self.rh.refresh = self._no_refresh
         self.gap = START[worker]; self.last_req = 0.0; self.last_429 = time.time(); self.n429 = 0
         self.buf = {}   # file stem -> list of rows
@@ -270,9 +270,9 @@ def chain_of(W, sym):
     return iid, ch[0]["id"], sorted(ch[0]["expiration_dates"])
 
 
-def run(worker, until):
-    day = datetime.now(ET).strftime("%Y-%m-%d"); br = setup_out(worker)
-    W = Wide(worker, day); W.log(f"{worker} starting; until {until} ET; branch {br}")
+def run(worker, until, tag="", offset=0.0):
+    day = datetime.now(ET).strftime("%Y-%m-%d"); br = setup_out(worker + tag)
+    W = Wide(worker, day, tag); W.log(f"{worker} starting; until {until} ET; branch {br}")
     end = datetime.fromisoformat(f"{day}T{until}:00").replace(tzinfo=ET).timestamp()
     last_flush = time.time(); sweeps = 0; errs = 0; info = {}
     try:
@@ -280,7 +280,9 @@ def run(worker, until):
             spy_iid, _, exps = chain_of(W, "SPY")
             todays = [e for e in exps if e >= day]; exp0 = todays[0]
             insts = W.instruments(SPY_CHAIN, exp0); W.buf["instruments"] = insts; info.update(exp=exp0, contracts=len(insts))
-            W.log(f"SPY {exp0}: {len(insts)} contracts"); probe_expired(W); last_book = 0
+            W.log(f"SPY {exp0}: {len(insts)} contracts")
+            if not tag: probe_expired(W)
+            last_book = 0
         elif worker == "spyall":
             _, _, exps = chain_of(W, "SPY"); exps = [e for e in exps if e > day]; W.log(f"SPY later expirations: {len(exps)}")
             plan = []
@@ -304,8 +306,9 @@ def run(worker, until):
                 if worker == "spy0":
                     W.equity_quotes(["SPY"]); W.quotes(insts, "quotes")
                     if time.time() - last_book >= 30: W.book(spy_iid, "SPY"); last_book = time.time()
-                    rest = 10 - (time.time() - t)          # target: a full 0DTE sweep every 10 s
-                    if rest > 0: time.sleep(rest)
+                    period = float(os.environ.get("WIDE_SPY0_PERIOD", "10"))   # target: a full 0DTE sweep every `period` s,
+                    nxt = (int((time.time() - offset) // period) + 1) * period + offset   # on the clock, phase `offset`
+                    time.sleep(max(0, nxt - time.time()))
                 elif worker == "spyall":
                     for e, ii in plan:
                         if time.time() >= end: break
@@ -341,4 +344,5 @@ def run(worker, until):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--worker", choices=list(FLOOR), required=True); ap.add_argument("--until", default="16:01")
-    a = ap.parse_args(); run(a.worker, a.until)
+    ap.add_argument("--tag", default="", help="suffix for a second copy of a worker, e.g. b"); ap.add_argument("--offset", type=float, default=0)
+    a = ap.parse_args(); run(a.worker, a.until, a.tag, a.offset)
