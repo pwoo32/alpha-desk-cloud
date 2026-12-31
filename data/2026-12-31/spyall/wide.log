@@ -6,3 +6,6 @@
 12:31:19 sweep 61 took 146.6s, gap 1.00s, batch 100, 429s 0
 12:46:38 401: picked up the main collector's newer token
 12:55:00 spyall done: 71 sweeps, 0 errors, 0 throttles
+12:55:48 spyall starting; until 16:01 ET; branch wide-data/spyall
+12:55:50 SPY later expirations: 35
+13:00:38 {'expirations': 35, 'contracts': 12706}
