@@ -1,0 +1,85 @@
+{
+ "ids": {
+  "VIX": "3b912aa2-88f9-4682-8ae3-e39520bdf4db",
+  "SPX": "432fbbb8-b82c-454a-852d-eb85382c7066",
+  "NDX": "50c298f7-27a8-44a1-b049-ec153cf2892f",
+  "RUT": "30245bf8-c3a3-454e-9e1f-1abde83da1f9",
+  "XSP": "b8ae3ed3-7f82-4c77-adb4-f25f2cab6a4e"
+ },
+ "tries": [
+  "/indexes/ VIX1D: HTTP 404 https://api.robinhood.com/indexes/: {\"detail\":\"Not ",
+  "/indexes/ VIX9D: HTTP 404 https://api.robinhood.com/indexes/: {\"detail\":\"Not ",
+  "/indexes/ VIX3M: HTTP 404 https://api.robinhood.com/indexes/: {\"detail\":\"Not ",
+  "/marketdata/indexes/values/v1/ ['ids']: ok {\"status\": \"SUCCESS\", \"data\": [{\"status\": \"SUCCESS\", \"data\": {\"value\": \"17.6\", \"venue_timestamp\": \"2026-12-31T09:58:16.3769-05:00\", \"symbol\": \"VIX\", \"instrument_id\": \"3b912aa2-88f9-4682-8ae3-e39520bdf"
+ ],
+ "index_meta": {
+  "VIX": {
+   "id": "3b912aa2-88f9-4682-8ae3-e39520bdf4db",
+   "symbol": "VIX",
+   "tradable_chain_ids": [
+    "57d98eff-81eb-469e-9b6e-5efc7b3d963b",
+    "c3b183bc-64cb-4b92-905d-17d98980811b"
+   ],
+   "simple_name": "Cboe Volatility Index"
+  },
+  "SPX": {
+   "id": "432fbbb8-b82c-454a-852d-eb85382c7066",
+   "symbol": "SPX",
+   "tradable_chain_ids": [
+    "7a7fa2b1-b65e-4c75-a0b3-7f62749bee0a",
+    "a9f69c4e-9393-4554-9849-271f0297e70b"
+   ],
+   "simple_name": "S&P 500 Index"
+  },
+  "NDX": {
+   "id": "50c298f7-27a8-44a1-b049-ec153cf2892f",
+   "symbol": "NDX",
+   "tradable_chain_ids": [
+    "0ed2fd55-a080-412f-af4b-ddac2b900870",
+    "4e4e56cd-54c1-4103-872b-ea219b18f8f1"
+   ],
+   "simple_name": "Nasdaq-100 Index"
+  },
+  "RUT": {
+   "id": "30245bf8-c3a3-454e-9e1f-1abde83da1f9",
+   "symbol": "RUT",
+   "tradable_chain_ids": [
+    "339adff0-4144-47ca-8718-a8cc5ea7f81f",
+    "f815fae2-3104-4608-af42-6fc1060ee332"
+   ],
+   "simple_name": "Russell 2000 Index"
+  },
+  "XSP": {
+   "id": "b8ae3ed3-7f82-4c77-adb4-f25f2cab6a4e",
+   "symbol": "XSP",
+   "tradable_chain_ids": [
+    "bf82fd28-ac40-46a0-aaf5-ccbb706f3072"
+   ],
+   "simple_name": "S&P 500 Mini Index"
+  }
+ },
+ "values_path": "/marketdata/indexes/values/v1/",
+ "values_params": {
+  "ids": "3b912aa2-88f9-4682-8ae3-e39520bdf4db,432fbbb8-b82c-454a-852d-eb85382c7066,50c298f7-27a8-44a1-b049-ec153cf2892f,30245bf8-c3a3-454e-9e1f-1abde83da1f9,b8ae3ed3-7f82-4c77-adb4-f25f2cab6a4e"
+ },
+ "spx_chains": [
+  {
+   "id": "7a7fa2b1-b65e-4c75-a0b3-7f62749bee0a",
+   "symbol": "SPXW",
+   "next": [
+    "2026-12-31",
+    "2027-01-04"
+   ]
+  },
+  {
+   "id": "a9f69c4e-9393-4554-9849-271f0297e70b",
+   "symbol": "SPX",
+   "next": [
+    "2027-01-15",
+    "2027-02-19"
+   ]
+  }
+ ],
+ "spx_0dte_contracts": 1280,
+ "started": "2026-12-31T14:58:46.650Z"
+}
