@@ -11,6 +11,8 @@ What it checks (only files on main, so it runs anywhere, any time, also mid-sess
                       a hole longer than 3 periods is a gap
   manifest.json       after the close: each stream file's row count equals the contracts answered in its sweeps
   capture_done.txt    after the close: every capture step succeeded
+  ext/*_polls.csv     extended hours (collector/extended.py): a poll every second through this day's premarket, the overnight
+                      that ended this morning and the previous trading day's after hours; a hole longer than 5 s is a gap
 collect.py runs it at every 30-min push (the result is on main within 30 min of a gap) and after the close; watch.py reads it
 during the session and fails the watch job (GitHub emails the owner) when there is a gap.
 """
@@ -25,6 +27,7 @@ ET = ZoneInfo("America/New_York")
 PERIOD = {"spy_0dte": 0.5, "spy_book": 1, "index": 5, "spy_1dte": 2, "spxw_0dte": 5, "bars": 60, "spy_0dte_bars": 60}
 QUOTE_STREAMS = ("spy_0dte", "spy_1dte", "spxw_0dte", "spy_all", "qqq_iwm", "index_chains", "stock_chains")
 HOLE_MIN_S = 5   # a hole is longer than 3 periods AND longer than this
+EXT_SINCE = "2027-01-03"   # first extended-hours window the collector runs (Sunday night before Jan 4)
 
 
 def ts(s): return datetime.fromisoformat(s.replace("Z", "+00:00"))
@@ -120,6 +123,31 @@ def run(day, upto=None, write=True):
     elif not up.exists() and now > c + timedelta(minutes=30) and rep["streams"]:
         gaps.append("no stream uploads recorded (streams/uploads.csv missing)")
 
+    # extended hours: premarket of this day, the overnight that ends this morning, the after hours of the previous trading day
+    rep["extended"] = {}
+    try:
+        import extended
+        d0 = datetime.fromisoformat(day).date(); prev = d0 - timedelta(days=1)
+        while not extended.is_trading(prev.isoformat()) and (d0 - prev).days < 7: prev -= timedelta(days=1)
+        todo = [(day, 0), ((d0 - timedelta(days=1)).isoformat(), 2), (prev.isoformat(), 1)]
+        for anchor, i in todo:
+            name = extended.NAMES[i]; a, b = extended.windows(anchor)[i]
+            if i == 1 and not extended.is_trading(anchor): continue
+            if i in (0, 2) and not extended.is_trading(day): continue
+            if b > now.timestamp(): continue   # not over yet
+            f = ROOT / "data" / anchor / "ext" / f"{name}_polls.csv"; key = f"{name} ({anchor})"
+            if not f.exists():
+                if anchor >= EXT_SINCE: gaps.append(f"extended hours {key}: no poll log (data/{anchor}/ext/{name}_polls.csv)")
+                continue
+            starts = sorted(ts(r["start_utc"]).timestamp() for r in csv.DictReader(open(f)))
+            pts = [a] + [t for t in starts if a <= t <= b] + [b]; holes = [(x, y) for x, y in zip(pts, pts[1:]) if y - x > HOLE_MIN_S]
+            info = dict(polls=len(starts), expected=int(b - a), coverage=round(min(1, len(starts) / max(1, b - a)), 4),
+                        holes=[f"{datetime.fromtimestamp(x, ET).strftime('%H:%M:%S')}-{datetime.fromtimestamp(y, ET).strftime('%H:%M:%S')} ({y - x:.0f}s)" for x, y in holes])
+            rep["extended"][key] = info
+            if holes: gaps.append(f"extended hours {key}: {len(holes)} holes longer than {HOLE_MIN_S}s: {', '.join(info['holes'][:8])}")
+    except Exception as e:
+        notes.append(f"extended-hours check failed: {e}")
+
     # after-close capture
     cd = ddir / "capture_done.txt"
     if cd.exists():
@@ -136,6 +164,7 @@ def run(day, upto=None, write=True):
         md += [f"- note: {n}" for n in notes] + ["", "| stream | sweeps | expected | coverage | holes | incomplete sweeps |", "|---|---|---|---|---|---|"]
         for st, i in rep["streams"].items():
             md.append(f"| {st} | {i['sweeps']} | {i.get('expected_sweeps', '-')} | {i.get('coverage', '-')} | {len(i.get('holes', []))} | {i['incomplete_sweeps']} |")
+        md += [f"| extended {k} | {i['polls']} | {i['expected']} | {i['coverage']} | {len(i['holes'])} | - |" for k, i in rep["extended"].items()]
         md += ["", f"spy_1m {rep['spy_1m']}", f"ticks {rep['ticks.csv']}", f"chain_1m {rep['chain_1m']}"]
         (ddir / "completeness.md").write_text("\n".join(md) + "\n")
     return rep

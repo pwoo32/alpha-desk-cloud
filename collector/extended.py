@@ -226,10 +226,16 @@ EXT = ["SPY", "QQQ", "IWM", "DIA", "VXX", "UVXY", "TLT", "GLD", "SLV", "XLF", "X
        "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AVGO", "AMD", "PLTR", "MSTR", "COIN"]
 
 
-def ext(until):
-    """Every equity quote of EXT every 1 s, the SPY book every 2 s, index values every 10 s, until `until` ET."""
+NAMES = ("premarket", "after_hours", "overnight")
+
+
+def ext(until, anchor=None, name=None):
+    """Every equity quote of EXT every 1 s, the SPY book every 2 s, index values every 10 s, until `until` ET. With a window
+    (anchor = the calendar day the window starts, name), every poll is also logged to data/<anchor>/ext/<name>_polls.csv on main
+    (pushed every 10 min) so check.py can prove each second was captured."""
     day = datetime.now(ET).strftime("%Y-%m-%d"); w = W("ext", day); end = datetime.fromisoformat(f"{day}T{until}:00").replace(tzinfo=ET).timestamp()
     if end < time.time(): end += 86400   # an overnight window ends after midnight
+    polls = []
     w.limit_hit = lambda ra: setattr(w, "pause_until", time.time() + max(120, ra)); w.rate = 1
     spy_iid = w.get("/instruments/", {"symbol": "SPY"}, "meta")[2]["results"][0]["id"]
     ix = {}
@@ -241,6 +247,7 @@ def ext(until):
         t = time.time()
         try:
             t0, t1, j = w.get("/marketdata/quotes/", {"symbols": ",".join(EXT), "bounds": "24_5"}, "equity_quote")
+            polls.append(dict(start_utc=now_utc(t0), end_utc=now_utc(t1), asked=len(EXT), answered=sum(1 for q in j.get("results") or [] if q)))
             for q in j.get("results") or []:
                 if q: w.add("equity", dict(sent_utc=now_utc(t0), recv_utc=now_utc(t1), **{a: flat(b) for a, b in q.items() if a != "instrument"}))
             if k % 2 == 0:
@@ -252,9 +259,29 @@ def ext(until):
         except Exception as e:
             w.log(f"error: {str(e)[:150]}"); time.sleep(2)
         k += 1
-        if time.time() - last_flush > 600: w.flush(); last_flush = time.time(); w.log(f"{k} polls, 429s {w.n429}")
+        if time.time() - last_flush > 600:
+            w.flush(); last_flush = time.time(); w.log(f"{k} polls, 429s {w.n429}")
+            if anchor: polls = push_polls(w, anchor, name, polls)
         time.sleep(max(0, t + 1 - time.time()))
-    w.flush(); w.log("done"); time.sleep(60)
+    w.flush(); w.log("done")
+    if anchor: push_polls(w, anchor, name, polls)
+    time.sleep(60)
+
+
+def push_polls(w, anchor, name, polls):
+    """Append the poll log to data/<anchor>/ext/<name>_polls.csv and push it to main (rebase on the day job's pushes). Returns
+    the rows still to push (all of them if the push failed)."""
+    if not polls: return polls
+    root = HERE.parent; p = root / "data" / anchor / "ext" / f"{name}_polls.csv"; p.parent.mkdir(parents=True, exist_ok=True)
+    new = not p.exists()
+    with open(p, "a", newline="") as fh:
+        dw = csv.DictWriter(fh, ["start_utc", "end_utc", "asked", "answered"]); new and dw.writeheader(); dw.writerows(polls)
+    g = lambda *a: subprocess.run(["git", "-c", "user.name=collector", "-c", "user.email=collector@users.noreply.github.com", *a], cwd=root, capture_output=True, text=True)
+    g("add", str(p.relative_to(root))); g("commit", "-q", "-m", f"extended hours {anchor} {name}")
+    for k in range(4):
+        if not g("pull", "-q", "--rebase", "origin", "main").returncode and not g("push", "-q", "origin", "HEAD:main").returncode: return []
+        g("rebase", "--abort"); time.sleep(10 * (k + 1))
+    w.log("poll log push failed (kept in the commit; the next push carries it)"); return []
 
 
 def windows(day):
@@ -274,7 +301,7 @@ def is_trading(day):
 
 
 def plan():
-    """(start, end) of the window to run now or within 5 h, else None. Overnight only before a trading day."""
+    """(start, end, anchor day, name) of the window to run now or within 5 h, else None. Overnight only before a trading day."""
     from datetime import timedelta
     now = time.time(); today = datetime.now(ET).date(); cands = []
     for k in (-1, 0, 1):
@@ -282,19 +309,19 @@ def plan():
         for i, (a, b) in enumerate(windows(d)):
             if i < 2 and not is_trading(d): continue
             if i == 2 and not is_trading(nxt): continue
-            if b > now and a < now + 5 * 3600: cands.append((a, b))
+            if b > now and a < now + 5 * 3600: cands.append((a, b, d, NAMES[i]))
     return min(cands) if cands else None
 
 
 def next_window():
     p = plan()
     if not p: print("no extended session within 5 h; the next day job restarts the chain"); return
-    a, b = p
+    a, b, anchor, name = p
     while time.time() < a: time.sleep(min(60, a - time.time()))
     stop = min(b, T0 + 5.6 * 3600); until = datetime.fromtimestamp(stop, ET).strftime("%H:%M")
     import state
     state.pull(TOKEN_FILE)
-    try: ext(until)
+    try: ext(until, anchor, name)
     finally:
         if plan():
             r = subprocess.run(["gh", "workflow", "run", "collect.yml", "--ref", "main", "-f", "part=ext"], capture_output=True, text=True)
