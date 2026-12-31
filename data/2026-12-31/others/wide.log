@@ -1,0 +1,3 @@
+09:53:17 others starting; until 12:55 ET; branch wide-data/others
+09:53:55 {'sets': ['QQQ_2026-12-31', 'QQQ_2027-01-04', 'IWM_2026-12-31', 'IWM_2027-01-04'], 'contracts': 1380}
+09:54:29 sweep 1 took 33.9s, gap 2.00s, batch 100, 429s 0
