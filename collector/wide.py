@@ -258,7 +258,9 @@ def index_setup(W, day):
 
 def index_values(W, info):
     t0, t1, j = W.get(info["values_path"], info["values_params"], "index_values")
-    for q in (j.get("results") if isinstance(j, dict) else j) or []:
+    items = (j.get("results") or j.get("data")) if isinstance(j, dict) else j   # values/v1 answers {"status", "data": [{"status", "data": {...}}]}
+    for q in items or []:
+        if isinstance(q, dict) and isinstance(q.get("data"), dict): q = dict(q["data"], item_status=q.get("status"))
         if q: W.buf.setdefault("index_values", []).append(dict(sent_utc=now_utc(t0), recv_utc=now_utc(t1), **{k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in q.items()}))
 
 
@@ -317,7 +319,7 @@ def run(worker, until, tag="", offset=0.0):
                 elif worker == "index":
                     if info.get("values_path"): index_values(W, info)
                     W.equity_quotes(["SPY", "QQQ", "IWM", "DIA", "VXX", "UVXY", "TLT", "GLD", "XLF", "XLK", "XLE", "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AVGO"])
-                    if plan and time.time() - last_chain >= 300:
+                    if plan and time.time() - last_chain >= 60:
                         for e, ii in plan: W.quotes(ii, "spx_quotes")
                         last_chain = time.time()
                     rest = 15 - (time.time() - t)
