@@ -31,9 +31,9 @@ from rh import RH, API, SPY_CHAIN
 
 ET = ZoneInfo("America/New_York")
 OUT = Path(os.environ.get("WIDE_OUT", "/tmp/wide"))
-FLOOR = {"spy0": 0.25, "spyall": 1.0, "others": 1.0}       # seconds between requests, at best
-START = {"spy0": 0.5, "spyall": 2.0, "others": 2.0}        # starting gap (ramps toward the floor)
-PENALTY = {"spy0": 60, "spyall": 300, "others": 300}       # pause after a 429
+FLOOR = {"spy0": 0.25, "spyall": 1.0, "others": 1.0, "index": 1.0}       # seconds between requests, at best
+START = {"spy0": 0.5, "spyall": 2.0, "others": 2.0, "index": 2.0}        # starting gap (ramps toward the floor)
+PENALTY = {"spy0": 60, "spyall": 300, "others": 300, "index": 300}       # pause after a 429
 
 
 def now_utc(t=None): return datetime.fromtimestamp(t or time.time(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")[:-4] + "Z"
@@ -218,6 +218,50 @@ def probe_expired(W):
     (W.dir / "expired_probe.json").write_text(json.dumps(res, indent=1, default=str)); W.log(f"expired probe: {json.dumps(res, default=str)[:400]}")
 
 
+INDEXES = ("VIX", "SPX", "VIX1D", "VIX9D", "VIX3M", "NDX", "RUT", "XSP")
+
+
+def index_setup(W, day):
+    """Finds index ids and which value endpoint answers; then tries to find the SPX/SPXW option chain (0DTE)."""
+    res = {"ids": {}, "tries": []}
+    for sym in INDEXES:
+        try:
+            _, _, j = W.get("/indexes/", {"symbol": sym}, "meta"); r = j.get("results") or []
+            if r: res["ids"][sym] = r[0]["id"]; res.setdefault("index_meta", {})[sym] = {k: r[0].get(k) for k in ("id", "symbol", "tradable_chain_ids", "simple_name") if k in r[0]}
+        except Exception as e: res["tries"].append(f"/indexes/ {sym}: {str(e)[:60]}")
+    ids = ",".join(res["ids"].values())
+    for path, params in (("/marketdata/indexes/values/v1/", {"ids": ids}), ("/marketdata/indexes/values/v1/", {"symbols": ",".join(res["ids"])}),
+                         ("/marketdata/indexes/quotes/", {"ids": ids})):
+        try:
+            _, _, j = W.get(path, params, "probe"); res["tries"].append(f"{path} {list(params)}: ok {json.dumps(j)[:200]}")
+            if j: res["values_path"], res["values_params"] = path, params; break
+        except Exception as e: res["tries"].append(f"{path} {list(params)}: {str(e)[:80]}")
+    plan = []
+    spx = res.get("index_meta", {}).get("SPX", {}); chains = list(spx.get("tradable_chain_ids") or [])
+    if not chains and res["ids"].get("SPX"):
+        for params in ({"underlying_instrument_ids": res["ids"]["SPX"]}, {"equity_instrument_ids": res["ids"]["SPX"]}):
+            try:
+                _, _, j = W.get("/options/chains/", params, "probe"); chains += [c["id"] for c in j.get("results", [])]
+                res["tries"].append(f"chains {list(params)}: {[(c.get('symbol'), len(c.get('expiration_dates', []))) for c in j.get('results', [])]}")
+                if chains: break
+            except Exception as e: res["tries"].append(f"chains {list(params)}: {str(e)[:80]}")
+    for ch in chains:
+        try:
+            _, _, c = W.get(f"/options/chains/{ch}/", None, "meta"); exps = sorted(e for e in c.get("expiration_dates", []) if e >= day)
+            res.setdefault("spx_chains", []).append(dict(id=ch, symbol=c.get("symbol"), next=exps[:2]))
+            if exps and exps[0] == day:
+                ii = W.instruments(ch, day); plan.append((f"{c.get('symbol')}_{day}", ii)); W.buf.setdefault("instruments", []).extend(ii)
+        except Exception as e: res["tries"].append(f"chain {ch}: {str(e)[:80]}")
+    res["_plan"] = plan; res["spx_0dte_contracts"] = sum(len(p[1]) for p in plan)
+    return res
+
+
+def index_values(W, info):
+    t0, t1, j = W.get(info["values_path"], info["values_params"], "index_values")
+    for q in (j.get("results") if isinstance(j, dict) else j) or []:
+        if q: W.buf.setdefault("index_values", []).append(dict(sent_utc=now_utc(t0), recv_utc=now_utc(t1), **{k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in q.items()}))
+
+
 def chain_of(W, sym):
     _, _, j = W.get("/instruments/", {"symbol": sym}, "meta"); iid = j["results"][0]["id"]
     _, _, c = W.get("/options/chains/", {"equity_instrument_ids": iid}, "meta")
@@ -243,6 +287,9 @@ def run(worker, until):
             for e in exps:
                 ii = W.instruments(SPY_CHAIN, e); plan.append((e, ii)); W.buf.setdefault("instruments", []).extend(ii)
             info.update(expirations=len(plan), contracts=sum(len(p[1]) for p in plan)); W.log(f"{info}")
+        elif worker == "index":
+            ix, last_chain = index_setup(W, day), 0
+            plan = ix.pop("_plan", []); info.update(ix); W.log(f"index setup: {json.dumps(ix, default=str)[:900]}")
         else:
             plan = []
             for sym in ("QQQ", "IWM"):
@@ -264,6 +311,14 @@ def run(worker, until):
                         if time.time() >= end: break
                         W.quotes(ii, "quotes")
                         if time.time() - last_flush > 300: W.flush(); push_out(br, W, f"wide {worker} {day} {et_hm()}"); last_flush = time.time()
+                elif worker == "index":
+                    if info.get("values_path"): index_values(W, info)
+                    W.equity_quotes(["SPY", "QQQ", "IWM", "DIA", "VXX", "UVXY", "TLT", "GLD", "XLF", "XLK", "XLE", "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AVGO"])
+                    if plan and time.time() - last_chain >= 300:
+                        for e, ii in plan: W.quotes(ii, "spx_quotes")
+                        last_chain = time.time()
+                    rest = 15 - (time.time() - t)
+                    if rest > 0: time.sleep(rest)
                 else:
                     W.equity_quotes(["QQQ", "IWM"])
                     for e, ii in plan: W.quotes(ii, "quotes")
