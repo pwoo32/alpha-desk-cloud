@@ -1,3 +1,4 @@
 09:53:14 spyall starting; until 12:55 ET; branch wide-data/spyall
 09:53:16 SPY later expirations: 35
 09:58:04 {'expirations': 35, 'contracts': 12706}
+10:02:52 sweep 1 took 288.0s, gap 2.00s, batch 100, 429s 0
