@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""TRIAL 2026-12-31, read-only: ramps the request rate up until Robinhood shows its first limit, then settles just below it.
+"""Outside the regular session (read-only): Robinhood's extended and 24-hour equity sessions, so prices are saved every second of
+every hour Robinhood serves changing prices. Options only trade 09:30-16:15 ET, so these hours carry equity quotes, the SPY book
+and index values:
 
-  fast0    SPY 0DTE: every contract + SPY quote + SPY Level 2 book, one sweep per period; the period steps 3 -> 2 -> 1.5 -> 1 -> 0.75 -> 0.5 s
-           every 3 quiet minutes; the batches of a sweep go out in parallel. A 429 pauses 60 s, steps back two levels and freezes there.
-  chains   every expiration of the given underlyings (equities/ETFs and index options), swept round and round; the gap between
-           requests steps down 20 % every 2 quiet minutes. A 429 pauses 300 s, triples the gap and freezes it.
+  after hours   16:16-20:00 ET    EXT quotes (24_5 bounds) every 1 s, SPY book every 2 s, index values every 10 s
+  overnight     20:00-04:00 ET    the same (Robinhood 24 Hour Market, Sunday to Thursday nights before a trading day)
+  premarket     07:00-09:15 ET    the same (then the day run, queued behind it in the robinhood group, starts and takes over)
 
-Never refreshes the Robinhood token (re-reads the one the main collector saves, on a 401). Data: one tar per 5 min per worker,
-uploaded to the release data-<day> as <worker>__<HHMMSS>.tar (csv.gz files inside), with the request log in it.
+`python collector/extended.py next` runs the window it is in (or sleeps until the next one if that starts within 5 h), at most
+5 h 45 min, then dispatches collect.yml part=ext again (GitHub's cron runs hours late, so each job starts the next). It never
+refreshes the Robinhood token (the day job owns that): on a 401 it re-reads the token the day job saved.
+Files: release data-<session day> as ext__<HHMMSS>.tar (equity, book, index, requests, log).
 
-  python collector/fast.py fast0 --until 12:55
-  python collector/fast.py chains --name ch1 --symbols QQQ,IWM --until 12:55
+The ramp tools used to measure Robinhood's limits on 2026-12-31 are kept below: `fast0` (0DTE sweeps 3 s -> 0.5 s) and `chains`.
 """
 import argparse, csv, gzip, io, json, os, subprocess, sys, tarfile, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -223,8 +225,9 @@ EXT = ["SPY", "QQQ", "IWM", "DIA", "VXX", "UVXY", "TLT", "GLD", "SLV", "XLF", "X
 
 
 def ext(until):
-    """After the close: every equity quote of EXT every 1 s, the SPY book every 2 s, index values every 10 s, until `until` ET."""
+    """Every equity quote of EXT every 1 s, the SPY book every 2 s, index values every 10 s, until `until` ET."""
     day = datetime.now(ET).strftime("%Y-%m-%d"); w = W("ext", day); end = datetime.fromisoformat(f"{day}T{until}:00").replace(tzinfo=ET).timestamp()
+    if end < time.time(): end += 86400   # an overnight window ends after midnight
     w.limit_hit = lambda ra: setattr(w, "pause_until", time.time() + max(120, ra)); w.rate = 1
     spy_iid = w.get("/instruments/", {"symbol": "SPY"}, "meta")[2]["results"][0]["id"]
     ix = {}
@@ -252,11 +255,56 @@ def ext(until):
     w.flush(); w.log("done"); time.sleep(60)
 
 
+def windows(day):
+    """[(start, end)] epoch seconds of the extended windows that belong to trading day `day` (premarket, after hours, overnight)."""
+    from datetime import timedelta
+    d = datetime.fromisoformat(day).date(); at = lambda dd, hm: datetime.fromisoformat(f"{dd}T{hm}:00").replace(tzinfo=ET).timestamp()
+    return [(at(d, "07:00"), at(d, "09:15")), (at(d, "16:16"), at(d, "20:00")), (at(d, "20:00"), at(d + timedelta(days=1), "04:00"))]
+
+
+def is_trading(day):
+    import urllib.request
+    hol = set()
+    try:
+        import watch; hol = watch.HOLIDAYS
+    except Exception: pass
+    return datetime.fromisoformat(day).weekday() < 5 and day not in hol
+
+
+def plan():
+    """(start, end) of the window to run now or within 5 h, else None. Overnight only before a trading day."""
+    from datetime import timedelta
+    now = time.time(); today = datetime.now(ET).date(); cands = []
+    for k in (-1, 0, 1):
+        d = (today + timedelta(days=k)).isoformat(); nxt = (today + timedelta(days=k + 1)).isoformat()
+        for i, (a, b) in enumerate(windows(d)):
+            if i < 2 and not is_trading(d): continue
+            if i == 2 and not is_trading(nxt): continue
+            if b > now and a < now + 5 * 3600: cands.append((a, b))
+    return min(cands) if cands else None
+
+
+def next_window():
+    p = plan()
+    if not p: print("no extended session within 5 h; the next day job restarts the chain"); return
+    a, b = p
+    while time.time() < a: time.sleep(min(60, a - time.time()))
+    stop = min(b, time.time() + 5.75 * 3600); until = datetime.fromtimestamp(stop, ET).strftime("%H:%M")
+    import state
+    state.pull(TOKEN_FILE)
+    try: ext(until)
+    finally:
+        if plan():
+            r = subprocess.run(["gh", "workflow", "run", "collect.yml", "--ref", "main", "-f", "part=ext"], capture_output=True, text=True)
+            print("next extended job dispatched" if not r.returncode else f"could not dispatch the next extended job: {r.stderr[:200]}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("worker"); ap.add_argument("--until", default="16:01"); ap.add_argument("--name"); ap.add_argument("--symbols", default="")
     a = ap.parse_args()
     try:
-        if a.worker == "fast0": fast0(a.until)
+        if a.worker == "next": next_window()
+        elif a.worker == "fast0": fast0(a.until)
         elif a.worker == "ext": ext(a.until)
         else: chains(a.name, [s for s in a.symbols.split(",") if s], a.until)
     except Exception as e:

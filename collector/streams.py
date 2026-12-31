@@ -4,18 +4,21 @@
 Every quote Robinhood returns is saved with ALL of its fields, plus `sent_utc` (request sent) and `recv_utc` (answer arrived), so a
 replay can use exactly what a live trader would have known at each moment. Streams, in priority order:
 
-  spy_0dte    every SPY 0DTE contract (calls and puts), a full sweep every 5 s, plus the SPY quote each sweep
-  spy_book    SPY / QQQ / IWM Level 2 price book every 15 s
-  index       VIX, SPX, NDX, RUT, XSP values + ETF / mega-cap quotes every 15 s
-  spy_1dte    the next SPY expiration, every contract, every 30 s
-  spxw_0dte   every SPXW 0DTE contract every 60 s (when SPXW lists one today)
-  qqq_iwm     QQQ and IWM, next two expirations, every contract, every 60 s
+  spy_0dte    every SPY 0DTE contract (calls and puts), a full sweep every 0.5 s (batches in parallel), plus the SPY quote each sweep
+  spy_book    SPY / QQQ / IWM Level 2 price book every 1 s
+  index       VIX, SPX, NDX, RUT, XSP values + ETF / mega-cap quotes every 5 s
+  spy_1dte    the next SPY expiration, every contract, every 2 s
+  spxw_0dte   every SPXW 0DTE contract every 5 s (when SPXW lists one today)
+  qqq_iwm     QQQ and IWM, every expiration, every contract, back to back
+  index_chains  every expiration of every index option chain Robinhood lists for SPX (SPX, SPXW), XSP, NDX, RUT, VIX, back to back
+  stock_chains  every expiration of STOCKS (19 most active stocks and ETFs), back to back
   bars        every 60 s: SPY / QQQ / IWM 1-min bars and SPY 15-second bars; a row only when a bar is new or Robinhood changed it
   spy_0dte_bars  every 60 s: 1-min bars of every SPY 0DTE contract within $5 of SPY (new or changed bars only)
   spy_all     every later SPY expiration, swept round and round (about every 4 min)
 
 Files (data/<day>/streams/):
-  <stream>/<HHMMSS>.csv.gz   quote rows; one part per push. Too big for git: uploaded to the GitHub release data-<day>, not committed
+  <stream>/<HHMMSS>.csv.gz   quote rows, one part per 5 min. Too big for git (gigabytes a day): each batch of parts is uploaded as one
+                             tar to the GitHub release data-<day>; uploads.csv (committed) lists every part with its asset and rows
   <stream>_sweeps.csv        one row per sweep: when it started and ended, how many contracts were asked and answered (committed;
                              check.py reads it to prove every slot was captured)
   requests/<HHMMSS>.csv.gz   every request: time, latency, HTTP status, stream, gap (the rate-limit record; uploaded)
@@ -25,6 +28,7 @@ LOWER-priority stream too, so the 0DTE sweep keeps first claim on the limit; aft
 Read-only: everything is a GET through rh.ReadOnlySession.
 """
 import csv, gzip, json, threading, time, traceback
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -35,11 +39,20 @@ ET = ZoneInfo("America/New_York")
 EQUITIES = ["SPY", "QQQ", "IWM", "DIA", "VXX", "UVXY", "TLT", "GLD", "XLF", "XLK", "XLE", "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL",
             "TSLA", "AVGO"]
 INDEXES = ("VIX", "SPX", "NDX", "RUT", "XSP")   # VIX1D / VIX9D / VIX3M answer 404 on Robinhood (checked 2026-12-31)
-# name: (priority 0 = highest, period s, starting gap s, floor gap s, pause after a 429 s)
-SPEC = {"spy_0dte": (0, 5, 0.25, 0.15, 30), "spy_book": (1, 15, 0.5, 0.25, 60), "index": (1, 15, 0.5, 0.25, 60),
-        "spy_1dte": (2, 30, 0.5, 0.25, 120), "spxw_0dte": (2, 60, 0.5, 0.25, 120), "qqq_iwm": (3, 60, 1.0, 0.5, 300),
-        "bars": (3, 60, 0.5, 0.25, 300), "spy_0dte_bars": (3, 60, 0.5, 0.25, 300), "spy_all": (4, 0, 1.5, 0.5, 300)}
+# name: (priority 0 = highest, period s (0 = back to back), starting gap s, floor gap s, pause after a 429 s). Rates from 2026-12-31:
+# 0DTE every 0.5 s and ~35 requests/s in total drew no 429 all day.
+SPEC = {"spy_0dte": (0, 0.5, 0.0, 0.0, 30), "spy_book": (1, 1, 0.05, 0.05, 60), "index": (1, 5, 0.2, 0.1, 60),
+        "spy_1dte": (2, 2, 0.0, 0.0, 120), "spxw_0dte": (2, 5, 0.0, 0.0, 120), "bars": (3, 60, 0.3, 0.2, 300),
+        "spy_0dte_bars": (3, 60, 0.3, 0.2, 300), "spy_all": (4, 0, 0.3, 0.2, 300), "qqq_iwm": (4, 0, 0.3, 0.2, 300),
+        "index_chains": (5, 0, 0.3, 0.2, 300), "stock_chains": (6, 0, 0.3, 0.2, 300)}
+PARALLEL = {"spy_0dte", "spy_1dte", "spxw_0dte"}   # their batches go out at once (one sweep in ~0.2 s)
+STOCKS = ["NVDA", "TSLA", "AAPL", "AMD", "AMZN", "META", "MSFT", "GOOGL", "AVGO", "PLTR", "MSTR", "COIN", "TLT", "GLD", "SLV", "XLF", "SMH",
+          "TQQQ", "DIA"]
 REQ_COLS = ["sent_utc", "ms", "status", "stream", "kind", "gap", "note"]
+
+
+class Stopped(Exception):
+    """The hub is stopping (not StopIteration: that breaks inside the thread pool's map)."""
 
 
 def now_utc(t=None):
@@ -56,7 +69,7 @@ class Hub:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.stop = threading.Event(); self.lock = threading.Lock()
         self.paused_until = {}          # priority -> time: a 429 anywhere pauses that priority and all lower ones
-        self.reqs = []; self.streams = []; self.stats = {}
+        self.reqs = []; self.streams = []; self.stats = {}; self.part_rows = {}
 
     def throttled(self, prio, pause):
         """A 429 at priority `prio` pauses that priority for `pause` s and every lower priority 30 s longer per step."""
@@ -69,7 +82,7 @@ class Hub:
 
     def start(self, names=None):
         mk = {"spy_0dte": Spy0DTE, "spy_book": Book, "index": Index, "spy_1dte": Spy1DTE, "spxw_0dte": SPXW0DTE, "qqq_iwm": QqqIwm,
-              "bars": Bars, "spy_0dte_bars": OptionBars, "spy_all": SpyAll}
+              "bars": Bars, "spy_0dte_bars": OptionBars, "spy_all": SpyAll, "index_chains": IndexChains, "stock_chains": StockChains}
         for n in names or SPEC:
             s = mk[n](self, n); self.streams.append(s)
             threading.Thread(target=s.run, name=n, daemon=True).start()
@@ -94,6 +107,7 @@ class Hub:
             parts.append(p)
             for r in reqs:
                 k = f"{r['stream']} {r['status']}"; self.stats[k] = self.stats.get(k, 0) + 1
+            self.part_rows[str(p)] = len(reqs)
         (self.dir / "status.json").write_text(json.dumps(dict(updated_utc=now_utc(), requests=self.stats,
                                                               streams={s.name: s.status() for s in self.streams}), indent=1) + "\n")
         return parts
@@ -103,8 +117,8 @@ class Stream:
     def __init__(self, hub, name):
         self.hub, self.name = hub, name; self.rh = hub.rh.clone()
         self.prio, self.period, self.gap, self.floor, self.penalty = SPEC[name]
-        self.last_req = 0.0; self.quiet_since = time.time(); self.n429 = 0; self.batch = 100
-        self.buf = {}; self.sweeps = []; self.n_sweeps = 0; self.errors = 0; self.state = "starting"; self.done = threading.Event()
+        self.last_req = 0.0; self.quiet_since = time.time(); self.n429 = 0; self.batch = 200
+        self.writers = {}; self.sweeps = []; self.tl = threading.local(); self.pool = ThreadPoolExecutor(8) if name in PARALLEL else None; self.n_sweeps = 0; self.errors = 0; self.state = "starting"; self.done = threading.Event()
         self.blk = threading.Lock(); self.info = {}
 
     def log(self, msg): self.hub.log(f"[{self.name}] {msg}")
@@ -113,21 +127,28 @@ class Stream:
         return dict(state=self.state, sweeps=self.n_sweeps, errors=self.errors, throttles=self.n429, gap=round(self.gap, 3), batch=self.batch, **self.info)
 
     # ---- throttled GET with timing ----
+    def client(self):
+        """Per-thread Robinhood client (same token and refresh lock): the parallel batches of a sweep each use their own."""
+        if self.pool is None: return self.rh
+        c = getattr(self.tl, "c", None)
+        if c is None: c = self.tl.c = self.rh.clone()
+        return c
+
     def get(self, path, params=None, kind=""):
-        url = path if path.startswith("http") else API + path
+        url = path if path.startswith("http") else API + path; rc = self.client()
         for attempt in range(6):
             self.hub.wait_pause(self.prio)
-            if self.hub.stop.is_set() and kind != "final": raise StopIteration
+            if self.hub.stop.is_set() and kind != "final": raise Stopped
             wait = self.last_req + self.gap - time.time()
             if wait > 0: time.sleep(wait)
             self.last_req = t0 = time.time()
             try:
-                r = self.rh.s.get(url, params=params, timeout=20)
+                rc._auth(); r = rc.s.get(url, params=params, timeout=20)
             except Exception as e:
                 self._req(t0, "ERR", kind, str(e)[:80]); time.sleep(min(10, 2 ** attempt)); continue
             t1 = time.time(); self._req(t0, r.status_code, kind, r.headers.get("Retry-After", ""), t1)
             if r.status_code == 401 and attempt < 2:
-                self.rh.refresh(self.rh.s.headers["Authorization"].split(" ", 1)[-1]); continue
+                rc.refresh(rc.s.headers["Authorization"].split(" ", 1)[-1]); continue
             if r.status_code == 429:
                 self.n429 += 1; self.quiet_since = time.time(); self.gap = min(self.gap * 2, 30)
                 pause = max(self.penalty, int(float(r.headers.get("Retry-After") or 0)))
@@ -148,22 +169,20 @@ class Stream:
                                       kind=kind, gap=round(self.gap, 3), note=note))
 
     def add(self, stem, row):
-        with self.blk: self.buf.setdefault(stem, []).append(row)
+        """Rows go straight into an open gzip part (no big buffers at these rates); flush() seals the parts."""
+        with self.blk:
+            w = self.writers.get(stem)
+            if w is None:
+                d = self.hub.dir / (self.name if stem == "quotes" else f"{self.name}_{stem}"); d.mkdir(exist_ok=True)
+                p = d / f"open_{int(time.time() * 1000)}.csv.gz"; fh = gzip.open(p, "wt", newline="", compresslevel=5)
+                dw = csv.DictWriter(fh, list(row), extrasaction="ignore"); dw.writeheader(); w = self.writers[stem] = [p, fh, dw, 0]
+            w[2].writerow(row); w[3] += 1
 
     def flush(self, stamp):
-        with self.blk: buf, self.buf = self.buf, {}; sw, self.sweeps = self.sweeps, []
+        with self.blk: ws, self.writers = self.writers, {}; sw, self.sweeps = self.sweeps, []
         parts = []
-        for stem, rows in buf.items():
-            if not rows: continue
-            cols = []
-            for r in rows:
-                for c in r:
-                    if c not in cols: cols.append(c)
-            d = self.hub.dir / (self.name if stem == "quotes" else f"{self.name}_{stem}"); d.mkdir(exist_ok=True)
-            p = d / f"{stamp}.csv.gz"
-            with gzip.open(p, "wt", newline="") as fh:
-                w = csv.DictWriter(fh, cols, extrasaction="ignore"); w.writeheader(); w.writerows(rows)
-            parts.append(p)
+        for stem, (p, fh, _, n) in ws.items():
+            fh.close(); q = p.with_name(f"{stamp}.csv.gz"); p.rename(q); parts.append(q); self.hub.part_rows[str(q)] = n
         if sw:
             p = self.hub.dir / f"{self.name}_sweeps.csv"; new = not p.exists()
             with open(p, "a", newline="") as fh:
@@ -187,24 +206,31 @@ class Stream:
         return out
 
     def quotes(self, insts, stem="quotes"):
-        """One request per `batch` contracts; every row keeps all of Robinhood's fields. Returns (asked, answered, requests)."""
-        key = {i["id"]: i for i in insts}; ids = list(key); n = req = 0; k = 0; rows = []
-        while k < len(ids):
-            chunk = ids[k:k + self.batch]
+        """One request per `batch` contracts (sent at once for the PARALLEL streams); every row keeps all of Robinhood's fields.
+        Returns (asked, answered, requests)."""
+        key = {i["id"]: i for i in insts}; ids = list(key); rows = []
+
+        def one(chunk):
             try:
-                t0, t1, j = self.get("/marketdata/options/", {"ids": ",".join(chunk)}, f"quotes{len(chunk)}"); req += 1
+                t0, t1, j = self.get("/marketdata/options/", {"ids": ",".join(chunk)}, f"quotes{len(chunk)}")
             except RuntimeError as e:
-                if self.batch > 40: self.batch = 40; self.log(f"batch of {len(chunk)} refused ({e}); using 40"); continue
+                if len(chunk) > 40 and "HTTP 4" in str(e):
+                    self.batch = 40; self.log(f"batch of {len(chunk)} refused ({str(e)[:80]}); using 40")
+                    return sum((one(chunk[k:k + 40]) for k in range(0, len(chunk), 40)), [])
                 raise
+            out = []
             for q in j.get("results", []) or []:
                 if not q: continue
                 i = key.get(q.get("instrument_id") or q.get("instrument", "").rstrip("/").split("/")[-1], {})
                 row = dict(sent_utc=now_utc(t0), recv_utc=now_utc(t1), exp=i.get("exp", ""), strike=i.get("strike", ""), type=i.get("type", ""))
                 row.update({kk: flat(v) for kk, v in q.items() if kk != "instrument"})   # instrument = API URL of instrument_id
-                self.add(stem, row); rows.append(row); n += 1
-            k += len(chunk)
+                self.add(stem, row); out.append(row)
+            return out
+
+        chunks = [ids[k:k + self.batch] for k in range(0, len(ids), self.batch)]
+        for r in (self.pool.map(one, chunks) if self.pool and len(chunks) > 1 else map(one, chunks)): rows += r
         self.last_rows = rows
-        return len(ids), n, req
+        return len(ids), len(rows), len(chunks)
 
     def equity_quotes(self, syms):
         t0, t1, j = self.get("/marketdata/quotes/", {"symbols": ",".join(syms)}, "equity_quote")
@@ -226,11 +252,11 @@ class Stream:
             for k in range(1000):   # a failed setup (network, a 5xx) is retried every 30 s, never given up for the day
                 try:
                     self.setup(); break
-                except (StopIteration, AuthError):
+                except (Stopped, AuthError):
                     raise
                 except Exception as e:
                     self.state = f"setup retry {k + 1}: {str(e)[:100]}"; self.log(self.state)
-                    if self.hub.stop.wait(30): raise StopIteration
+                    if self.hub.stop.wait(30): raise Stopped
             self.state = "running"; self.log(f"ready: {json.dumps(self.info)[:300]}")
             while not self.hub.stop.is_set():
                 t = time.time(); ws = now_utc(t)
@@ -238,17 +264,17 @@ class Stream:
                     r = self.sweep()
                     if r: self.sweeps.append(dict(start_utc=ws, end_utc=now_utc(), asked=r[0], answered=r[1], requests=r[2]))
                     self.n_sweeps += 1
-                except StopIteration:
+                except Stopped:
                     break
                 except AuthError:
                     raise
                 except Exception as e:
                     self.errors += 1; self.log(f"sweep error: {str(e)[:200]}"); time.sleep(5)
                 if self.period:   # on the clock: sweeps start at whole multiples of the period
-                    nxt = (int(time.time() // self.period) + 1) * self.period
-                    while not self.hub.stop.is_set() and time.time() < nxt: time.sleep(min(0.5, nxt - time.time()))
+                    nxt = (int(time.time() / self.period) + 1) * self.period
+                    while not self.hub.stop.is_set() and time.time() < nxt: time.sleep(min(0.05, nxt - time.time()))
             self.state = "stopped"
-        except StopIteration:
+        except Stopped:
             self.state = "stopped"
         except Exception as e:
             self.state = f"crashed: {str(e)[:120]}"; self.log(f"CRASH: {e}\n{traceback.format_exc()}")
@@ -293,7 +319,9 @@ class QqqIwm(Stream):
         self.plan = []
         for sym in ("QQQ", "IWM"):
             _, ch, exps = self.chain_of(sym)
-            for e in exps[:2]: self.plan.append((f"{sym} {e}", self.instruments(ch, e)))
+            for e in exps:
+                if self.hub.stop.is_set(): break
+                self.plan.append((f"{sym} {e}", self.instruments(ch, e)))
         self.info.update(sets=[p[0] for p in self.plan], contracts=sum(len(p[1]) for p in self.plan))
 
     def sweep(self):
@@ -387,3 +415,45 @@ class OptionBars(Bars):
             for b in h.get("data_points", []): self.keep((i["id"], b.get("begins_at")), t0, t1, b, instrument_id=i["id"], strike=i["strike"], type=i["type"])
             n += 1
         return len(near), n, n + 1
+
+
+class ChainSet(Stream):
+    """Every expiration of every chain of SYMS, swept back to back."""
+    SYMS = ()
+
+    def chains_for(self, sym):
+        _, _, j = self.get("/instruments/", {"symbol": sym}, "meta"); iid = j["results"][0]["id"]
+        _, _, c = self.get("/options/chains/", {"equity_instrument_ids": iid}, "meta"); return [x["id"] for x in c.get("results", [])]
+
+    def setup(self):
+        self.plan = []
+        for sym in self.SYMS:
+            try:
+                for ch in self.chains_for(sym):
+                    _, _, c = self.get(f"/options/chains/{ch}/", None, "meta")
+                    for e in sorted(x for x in c.get("expiration_dates", []) if x >= self.hub.day):
+                        if self.hub.stop.is_set(): return
+                        self.plan.append((f"{c.get('symbol')} {e}", self.instruments(ch, e)))
+            except (Stopped, AuthError):
+                raise
+            except Exception as e:
+                self.log(f"{sym}: {str(e)[:120]}")
+        self.info.update(expirations=len(self.plan), contracts=sum(len(p[1]) for p in self.plan))
+
+    def sweep(self):
+        a = n = q = 0
+        for _, ii in self.plan:
+            x = self.quotes(ii); a += x[0]; n += x[1]; q += x[2]
+        return a, n, q
+
+
+class IndexChains(ChainSet):
+    SYMS = ("SPX", "XSP", "NDX", "RUT", "VIX")
+
+    def chains_for(self, sym):
+        _, _, j = self.get("/indexes/", {"symbol": sym}, "meta"); r = j.get("results") or []
+        return list(r[0].get("tradable_chain_ids") or []) if r else []
+
+
+class StockChains(ChainSet):
+    SYMS = tuple(STOCKS)

@@ -4,7 +4,7 @@
 They are far too big for git (the SPY 0DTE stream alone is about 200 MB a day gzipped), so they are release assets of this
 public repository instead: free, kept as long as the release exists, and readable by anyone with `gh release download`.
 
-During the session each part is uploaded as `<stream>__<HHMMSS>.csv.gz` (a killed job loses at most one part). After the close
+During the session every 5-minute batch of parts is uploaded as one tar `parts__<ms>.tar` (a killed job loses at most one batch). After the close
 `consolidate` joins each stream's parts into ONE file `<stream>.csv.gz` (rows in time order, one header), checks the row count,
 deletes the parts, and writes data/<day>/streams/manifest.json (committed to main) listing every file with its rows and sha256.
 
@@ -12,7 +12,7 @@ deletes the parts, and writes data/<day>/streams/manifest.json (committed to mai
   python collector/release.py consolidate <day>         # used by collect.py after the capture
   python collector/release.py download <day> [dir]     # anyone: fetch a day's files
 """
-import csv, gzip, hashlib, json, os, subprocess, sys, tempfile
+import csv, gzip, hashlib, json, os, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,23 +35,18 @@ def ensure(day):
                       f"data/{day}/streams/manifest.json on main once the day is consolidated.", check=False)
 
 
-def asset_name(path):
-    """data/<day>/streams/<stream>/<HHMMSS>.csv.gz -> <stream>__<HHMMSS>.csv.gz"""
-    p = Path(path); return f"{p.parent.name}__{p.name}"
-
-
 def upload(day, paths):
-    """Upload parts (each renamed to its asset name). Returns the names uploaded; failures are raised for the caller to log."""
+    """Upload sealed parts as ONE tar asset parts__<epoch ms>.tar (a release holds at most 1000 assets; members keep their
+    <stream>/<HHMMSS>.csv.gz paths). Returns the asset name; failures are raised for the caller to log."""
     paths = [Path(p) for p in paths if Path(p).exists()]
-    if not paths: return []
-    ensure(day); done = []
+    if not paths: return None
+    ensure(day)
     with tempfile.TemporaryDirectory() as td:
-        for p in paths:
-            q = Path(td) / asset_name(p); os.link(p, q) if p.stat().st_dev == Path(td).stat().st_dev else q.write_bytes(p.read_bytes())
-        for k in range(0, len(paths), 20):
-            names = [str(Path(td) / asset_name(p)) for p in paths[k:k + 20]]
-            gh("release", "upload", tag(day), *names, "--clobber"); done += [Path(n).name for n in names]
-    return done
+        tp = Path(td) / f"parts__{int(time.time() * 1000)}.tar"
+        with tarfile.open(tp, "w") as tar:
+            for p in paths: tar.add(p, arcname=f"{p.parent.name}/{p.name}")
+        gh("release", "upload", tag(day), str(tp), "--clobber")
+        return tp.name
 
 
 def assets(day):
@@ -60,40 +55,48 @@ def assets(day):
 
 
 def consolidate(day, log=print):
+    """Join every part (in parts__*.tar assets, or older <stream>__<HHMMSS>.csv.gz / <worker>__<HHMMSS>.tar assets) into one
+    <stream>.csv.gz per stream, check the row count, delete the parts and write data/<day>/streams/manifest.json."""
     ddir = ROOT / "data" / day / "streams"; ddir.mkdir(parents=True, exist_ok=True)
-    have = assets(day); groups = {}
-    for n in have:
-        if "__" in n: groups.setdefault(n.split("__")[0], []).append(n)
-    man_path = ddir / "manifest.json"; man = json.loads(man_path.read_text()) if man_path.exists() else {"files": {}}
+    have = assets(day); man_path = ddir / "manifest.json"; man = json.loads(man_path.read_text()) if man_path.exists() else {"files": {}}
+    parts_assets = sorted(n for n in have if "__" in n)
     with tempfile.TemporaryDirectory() as td:
-        td = Path(td)
-        for stream, names in sorted(groups.items()):
-            names.sort(key=lambda n: n.split("__")[1])
-            prev = td / f"{stream}.csv.gz"
+        td = Path(td); pd = td / "parts"; pd.mkdir()
+        groups = {}
+        for n in parts_assets:
+            gh("release", "download", tag(day), "-p", n, "-D", str(td / "dl"), "--clobber"); f = td / "dl" / n
+            if n.endswith(".tar"):
+                with tarfile.open(f) as tar:
+                    for m in tar.getmembers():
+                        if not m.isfile() or not m.name.endswith(".csv.gz") or ".." in m.name or m.name.startswith("/"): continue
+                        stream = m.name.split("/")[0]; dst = pd / stream / f"{n[:-4]}_{Path(m.name).name}"; dst.parent.mkdir(exist_ok=True)
+                        with tar.extractfile(m) as src: dst.write_bytes(src.read())
+                        groups.setdefault(stream, []).append(dst)
+            else:
+                stream = n.split("__")[0]; dst = pd / stream / n.split("__")[1]; dst.parent.mkdir(exist_ok=True); f.rename(dst)
+                groups.setdefault(stream, []).append(dst)
+            f.unlink(missing_ok=True)
+        for stream, srcs in sorted(groups.items()):
+            srcs.sort(key=lambda p: p.name.split("_")[-1])   # <HHMMSS>.csv.gz: time order
             if f"{stream}.csv.gz" in have:   # a later run adds to an earlier consolidated file
-                gh("release", "download", tag(day), "-p", f"{stream}.csv.gz", "-D", str(td / "old"), "--clobber")
-                names = ["old/" + f"{stream}.csv.gz"] + names
-            for n in names:
-                if not n.startswith("old/"): gh("release", "download", tag(day), "-p", n, "-D", str(td / "parts"), "--clobber")
+                gh("release", "download", tag(day), "-p", f"{stream}.csv.gz", "-D", str(td / "old"), "--clobber"); srcs = [td / "old" / f"{stream}.csv.gz"] + srcs
             cols, total = [], 0
-            srcs = [td / n if n.startswith("old/") else td / "parts" / n for n in names]
-            for s in srcs:
-                with gzip.open(s, "rt", newline="") as fh:
-                    for c in next(csv.reader(fh), []):
-                        if c not in cols: cols.append(c)
-            with gzip.open(prev, "wt", newline="") as out:
-                w = csv.DictWriter(out, cols, extrasaction="ignore"); w.writeheader()
-                for s in srcs:
-                    with gzip.open(s, "rt", newline="") as fh:
+            for s_ in srcs:
+                with gzip.open(s_, "rt", newline="") as fh:
+                    cols += [c for c in next(csv.reader(fh), []) if c not in cols]
+            out = td / f"{stream}.csv.gz"
+            with gzip.open(out, "wt", newline="") as o:
+                w = csv.DictWriter(o, cols, extrasaction="ignore"); w.writeheader()
+                for s_ in srcs:
+                    with gzip.open(s_, "rt", newline="") as fh:
                         for r in csv.DictReader(fh): w.writerow(r); total += 1
-            with gzip.open(prev, "rt", newline="") as fh: check = sum(1 for _ in fh) - 1
+            with gzip.open(out, "rt", newline="") as fh: check = sum(1 for _ in csv.reader(fh)) - 1
             if check != total: raise RuntimeError(f"{stream}: wrote {total} rows but read back {check}; parts kept")
-            gh("release", "upload", tag(day), str(prev), "--clobber")
-            for n in names:
-                if not n.startswith("old/"): gh("release", "delete-asset", tag(day), n, "-y", check=False)
-            man["files"][f"{stream}.csv.gz"] = dict(rows=total, bytes=prev.stat().st_size, columns=cols,
-                                                    sha256=hashlib.sha256(prev.read_bytes()).hexdigest())
-            log(f"consolidated {stream}: {len(names)} parts, {total} rows, {prev.stat().st_size / 1e6:.1f} MB")
+            gh("release", "upload", tag(day), str(out), "--clobber")
+            man["files"][f"{stream}.csv.gz"] = dict(rows=total, bytes=out.stat().st_size, columns=cols, sha256=hashlib.sha256(out.read_bytes()).hexdigest())
+            log(f"consolidated {stream}: {len(srcs)} parts, {total} rows, {out.stat().st_size / 1e6:.1f} MB"); out.unlink()
+            for p in srcs: p.unlink(missing_ok=True)
+        for n in parts_assets: gh("release", "delete-asset", tag(day), n, "-y", check=False)
     man.update(day=day, release=tag(day), url=f"https://github.com/{REPO}/releases/tag/{tag(day)}")
     man_path.write_text(json.dumps(man, indent=1) + "\n")
     return man

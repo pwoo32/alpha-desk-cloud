@@ -223,10 +223,14 @@ UPLOADED = set()
 def upload_parts(D, parts):
     """Send sealed stream parts to the day's release. A failure is logged; the parts stay on disk and the next call retries them."""
     import release
-    todo = [p for p in sorted(set(parts) | {q for q in (D.dir / "streams").glob("*/*.csv.gz")}) if str(p) not in UPLOADED]
+    todo = [Path(p) for p in sorted({str(x) for x in parts} | {str(q) for q in (D.dir / "streams").glob("*/[0-9]*.csv.gz")}) if str(p) not in UPLOADED]
     if not todo: return
     try:
-        release.upload(D.day, todo); UPLOADED.update(str(p) for p in todo)
+        asset = release.upload(D.day, todo); UPLOADED.update(str(p) for p in todo)
+        hub = LIVE_HUB[0]; rows = hub.part_rows if hub else {}
+        append_csv(D.dir / "streams" / "uploads.csv", ["asset", "stream", "part", "rows", "bytes"],
+                   [dict(asset=asset, stream=p.parent.name, part=p.name, rows=rows.get(str(p), ""), bytes=p.stat().st_size) for p in todo])
+        for p in todo: p.unlink(missing_ok=True)   # in the release now; frees the runner's disk
     except Exception as e:
         D.log(f"stream upload failed ({len(todo)} parts kept for the next try): {e}")
 
@@ -259,7 +263,7 @@ def stop_streams(D, hub):
     with UPLOAD_LOCK:
         for k in range(3):
             upload_parts(D, [])
-            if not [p for p in (D.dir / "streams").glob("*/*.csv.gz") if str(p) not in UPLOADED]: break
+            if not [p for p in (D.dir / "streams").glob("*/[0-9]*.csv.gz") if str(p) not in UPLOADED]: break
             time.sleep(20)
 
 
@@ -434,12 +438,8 @@ def capture(rh, D):
 
 
 def finish_day(D):
-    """After the streams stop: join the day's parts into one file per stream, run the completeness check, push."""
-    try:
-        import release
-        release.consolidate(D.day, D.log)
-    except Exception as e:
-        D.log(f"consolidate failed (the parts stay in the release; `python collector/release.py consolidate {D.day}` retries): {e}")
+    """After the streams stop: completeness check, push. (The parts stay as tars in the release: a day is several GB, too big to
+    re-join on a runner; `python collector/release.py consolidate <day>` can join a small day.)"""
     try:
         import check
         rep = check.run(D.day); D.log(f"completeness: {rep['verdict']}")

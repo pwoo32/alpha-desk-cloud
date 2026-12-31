@@ -22,7 +22,9 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 ET = ZoneInfo("America/New_York")
-PERIOD = {"spy_0dte": 5, "spy_book": 15, "index": 15, "spy_1dte": 30, "spxw_0dte": 60, "qqq_iwm": 60, "bars": 60, "spy_0dte_bars": 60}
+PERIOD = {"spy_0dte": 0.5, "spy_book": 1, "index": 5, "spy_1dte": 2, "spxw_0dte": 5, "bars": 60, "spy_0dte_bars": 60}
+QUOTE_STREAMS = ("spy_0dte", "spy_1dte", "spxw_0dte", "spy_all", "qqq_iwm", "index_chains", "stock_chains")
+HOLE_MIN_S = 5   # a hole is longer than 3 periods AND longer than this
 
 
 def ts(s): return datetime.fromisoformat(s.replace("Z", "+00:00"))
@@ -88,27 +90,35 @@ def run(day, upto=None, write=True):
         info = dict(sweeps=len(rows), answered=sum(int(r["answered"] or 0) for r in rows), incomplete_sweeps=len(short))
         if per:
             s0, s1 = o - timedelta(minutes=1), min(end + timedelta(minutes=16) if not upto and now > c else end, now)
-            slots = max(1, int((s1 - s0).total_seconds() // per)); info.update(period_s=per, expected_sweeps=slots, coverage=round(min(1, len(rows) / slots), 4))
+            slots = max(1, int((s1 - s0).total_seconds() / per)); info.update(period_s=per, expected_sweeps=slots, coverage=round(min(1, len(rows) / slots), 4))
             holes = []
             pts = [s0] + [t for t in starts if s0 <= t <= s1] + [s1]
             for a, b in zip(pts, pts[1:]):
-                if (b - a).total_seconds() > 3 * per: holes.append((a, b))
+                if (b - a).total_seconds() > max(3 * per, HOLE_MIN_S): holes.append((a, b))
             info["holes"] = [f"{a.astimezone(ET).strftime('%H:%M:%S')}-{b.astimezone(ET).strftime('%H:%M:%S')} ({(b - a).total_seconds():.0f}s)" for a, b in holes]
-            if holes: gaps.append(f"streams/{st}: {len(holes)} holes longer than {3 * per}s: {', '.join(info['holes'][:12])}")
+            if holes: gaps.append(f"streams/{st}: {len(holes)} holes longer than {max(3 * per, HOLE_MIN_S)}s: {', '.join(info['holes'][:12])}")
         elif rows:
             d = sorted((ts(r["end_utc"]) - ts(r["start_utc"])).total_seconds() for r in rows); info["median_sweep_s"] = d[len(d) // 2]
         if short: gaps.append(f"streams/{st}: {len(short)} sweeps answered fewer contracts than asked")
         rep["streams"][st] = info
     if not rep["streams"]: notes.append("no stream sweep logs on main yet (streams start with the collector)")
+    up = ddir / "streams" / "uploads.csv"
+    if up.exists():
+        rows = defaultdict(int)
+        for r in csv.DictReader(open(up)): rows[r["stream"]] += int(r["rows"] or 0)
+        rep["uploaded_rows"] = dict(rows)
+        for st, info in rep["streams"].items():
+            if now > c + timedelta(minutes=30) and st in QUOTE_STREAMS and rows.get(st, 0) < info["answered"]:
+                gaps.append(f"release {st}: {rows[st]} rows uploaded but the sweeps answered {info['answered']} (an upload failed?)")
     man = ddir / "streams" / "manifest.json"
     if man.exists():
         m = json.loads(man.read_text()); rep["manifest"] = {k: v["rows"] for k, v in m.get("files", {}).items()}
         for st, info in rep["streams"].items():
             f = m["files"].get(f"{st}.csv.gz")
-            if st in ("spy_0dte", "spy_1dte", "spxw_0dte", "qqq_iwm", "spy_all") and f and f["rows"] < info["answered"]:
+            if st in QUOTE_STREAMS and f and f["rows"] < info["answered"]:
                 gaps.append(f"release {st}.csv.gz has {f['rows']} rows but the sweeps answered {info['answered']}")
-    elif now > c + timedelta(minutes=30) and rep["streams"]:
-        gaps.append("streams not consolidated into the release yet (no streams/manifest.json)")
+    elif not up.exists() and now > c + timedelta(minutes=30) and rep["streams"]:
+        gaps.append("no stream uploads recorded (streams/uploads.csv missing)")
 
     # after-close capture
     cd = ddir / "capture_done.txt"
