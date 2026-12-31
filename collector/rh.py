@@ -7,7 +7,7 @@ No password is ever used here: only OAuth tokens, restored from the encrypted ru
 
   python collector/rh.py selftest   # read-only: checks every endpoint the collector uses and prints which ones work
 """
-import json, os, sys, time
+import json, os, sys, threading, time
 from datetime import datetime, timezone
 from pathlib import Path
 import requests
@@ -39,6 +39,14 @@ class RH:
         if not self.token_file.exists():
             raise AuthError(f"no Robinhood token at {self.token_file}. Restore it with `python collector/state.py pull`.")
         self.tok = json.loads(self.token_file.read_text())
+        self.lock = threading.Lock()   # one refresh at a time across clones (a refresh rotates the refresh token)
+        self._session()
+
+    def clone(self):
+        """Another client for a parallel stream: its own HTTP session, the SAME token dict and refresh lock."""
+        c = object.__new__(RH); c.token_file, c.tok, c.lock = self.token_file, self.tok, self.lock; c._session(); return c
+
+    def _session(self):
         self.s = ReadOnlySession()
         self.s.headers.update({"Accept": "application/json", "User-Agent": "0dte-collector/1.0",
                                "X-Robinhood-API-Version": "1.431.4"})
@@ -49,7 +57,15 @@ class RH:
     def _auth(self):
         self.s.headers["Authorization"] = f"{self.tok['token_type']} {self.tok['access_token']}"
 
-    def refresh(self):
+    def refresh(self, used=None):
+        """Refresh the token. `used` = the access token that just got a 401: if another clone already replaced it, only pick
+        up the new one (never two refreshes for one expiry)."""
+        with self.lock:
+            if used and used != self.tok.get("access_token"):
+                self._auth(); return
+            self._refresh()
+
+    def _refresh(self):
         data = dict(grant_type="refresh_token", refresh_token=self.tok["refresh_token"], client_id=CLIENT_ID,
                     scope="internal", expires_in=86400, device_token=self.tok.get("device_token", ""))
         r = self.s.post(TOKEN_URL, data=data, timeout=20)
@@ -69,7 +85,7 @@ class RH:
             except requests.RequestException:
                 time.sleep(2 ** attempt); continue
             if r.status_code == 401 and attempt == 0:
-                self.refresh(); continue
+                self.refresh(self.s.headers["Authorization"].split(" ", 1)[-1]); continue
             if r.status_code in (429, 500, 502, 503, 504):
                 time.sleep(min(30, 2 ** attempt)); continue
             if r.status_code == 404 and ok404:
