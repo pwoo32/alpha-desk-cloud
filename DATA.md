@@ -18,7 +18,7 @@ Status: **saved** = collected every trading day. **not available** = Robinhood d
 |---|---|---|
 | SPY 0DTE quotes, every contract (calls and puts), all 40 fields: bid, ask, bid/ask size, mark, adjusted mark, last trade price and size, volume, open interest, IV, delta, gamma, theta, vega, rho, high, low, previous close, break-even, chance of profit long/short, high/low fill-rate buy/sell prices, `updated_at`, state | saved | release `spy_0dte.csv.gz`, a full sweep every 5 s, 09:29 to 16:16 ET |
 | SPY 0DTE, same fields, one snapshot a minute | saved | `chain_1m/` (main), every minute |
-| SPY 0DTE within $15 of SPY (the paper trader's feed) | saved | `ticks.csv` (main) and the `live` branch every minute; the `live` branch also has `chain.csv`, the latest full 5 s sweep |
+| SPY 0DTE within $15 of SPY (the paper trader's feed) | saved | `ticks.csv` (main) and the `live` branch every minute; the `live-chain` branch has `chain.csv`, the latest full 5 s sweep, every minute |
 | SPY next expiration (1DTE), every contract | saved | release `spy_1dte.csv.gz`, every 30 s |
 | Every later SPY expiration (all ~35), every contract | saved | release `spy_all.csv.gz`, one full sweep about every 4 min |
 | SPXW 0DTE (index options), every contract | saved | release `spxw_0dte.csv.gz`, every 60 s |

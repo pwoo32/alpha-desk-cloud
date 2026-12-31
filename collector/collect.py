@@ -142,10 +142,23 @@ def git_in(args, data):
     return r.stdout.strip()
 
 
+def _force_commit(files, branch, msg):
+    """Force-push a one-commit branch holding `files` [(name, text)]. Git plumbing only: work tree, index and main untouched."""
+    ent = [f"100644 blob {git_in(['hash-object', '-w', '--stdin'], text)}\t{name}" for name, text in files]
+    tree = git_in(["mktree"], "\n".join(ent) + "\n")
+    env = dict(os.environ, GIT_AUTHOR_NAME="collector", GIT_AUTHOR_EMAIL="collector@users.noreply.github.com",
+               GIT_COMMITTER_NAME="collector", GIT_COMMITTER_EMAIL="collector@users.noreply.github.com")
+    c = subprocess.run(["git", "commit-tree", tree, "-m", msg], cwd=ROOT, env=env, capture_output=True, text=True)
+    if c.returncode: raise RuntimeError(c.stderr.strip())
+    r = subprocess.run(["git", "push", "-q", "-f", "origin", f"{c.stdout.strip()}:refs/heads/{branch}"], cwd=ROOT, capture_output=True, text=True, timeout=50)
+    if r.returncode: raise RuntimeError(r.stderr.strip())
+
+
 def publish_live(D):
     """Force-push a one-commit branch 'live' with today's SPY 1-min bars and the last LIVE_MIN minutes of ticks, every minute, so
-    downstream jobs can read the session in near real time (main is only pushed every 30 min). Git plumbing only: the working tree,
-    index and main are untouched. Best effort: a failure is logged and the next minute tries again."""
+    downstream jobs can read the session in near real time (main is only pushed every 30 min). Then, separately so the paper
+    runner's 'live' fetch stays small, the branch 'live-chain' with chain.csv: the latest full sweep of every 0DTE contract with
+    all of Robinhood's fields (streams.py). Best effort: a failure is logged and the next minute tries again."""
     if LIVE_BUSY.is_set() or not GIT_LOCK.acquire(blocking=False): return
     LIVE_BUSY.set()
     try:
@@ -153,21 +166,11 @@ def publish_live(D):
         for _, rows in list(RECENT): w.writerows(rows)
         spy = (D.dir / "spy_1m.csv").read_text() if (D.dir / "spy_1m.csv").exists() else ",".join(BAR_COLS) + "\n"
         meta = json.dumps(dict(day=D.day, published_utc=utc(time.time()), minutes=len(RECENT))) + "\n"
-        ent = []
-        files = [("day.json", meta), ("spy_1m.csv", spy), ("ticks.csv", buf.getvalue())]
+        _force_commit([("day.json", meta), ("spy_1m.csv", spy), ("ticks.csv", buf.getvalue())], "live", f"live {D.day} {hm(time.time())}")
         hub = LIVE_HUB[0]; last = getattr(hub.streams[0], "latest", None) if hub and hub.streams else None
-        if last:   # the latest full sweep of every 0DTE contract, all fields (streams.py)
+        if last:
             cb = io.StringIO(); cw = csv.DictWriter(cb, list(last[0]), extrasaction="ignore"); cw.writeheader(); cw.writerows(last)
-            files.append(("chain.csv", cb.getvalue()))
-        for name, text in files:
-            ent.append(f"100644 blob {git_in(['hash-object', '-w', '--stdin'], text)}\t{name}")
-        tree = git_in(["mktree"], "\n".join(ent) + "\n")
-        env = dict(os.environ, GIT_AUTHOR_NAME="collector", GIT_AUTHOR_EMAIL="collector@users.noreply.github.com",
-                   GIT_COMMITTER_NAME="collector", GIT_COMMITTER_EMAIL="collector@users.noreply.github.com")
-        c = subprocess.run(["git", "commit-tree", tree, "-m", f"live {D.day} {hm(time.time())}"], cwd=ROOT, env=env, capture_output=True, text=True)
-        if c.returncode: raise RuntimeError(c.stderr.strip())
-        r = subprocess.run(["git", "push", "-q", "-f", "origin", f"{c.stdout.strip()}:refs/heads/live"], cwd=ROOT, capture_output=True, text=True, timeout=50)
-        if r.returncode: raise RuntimeError(r.stderr.strip())
+            _force_commit([("day.json", meta), ("chain.csv", cb.getvalue())], "live-chain", f"live chain {D.day} {hm(time.time())}")
     except Exception as e:
         D.log(f"live publish failed {hm(time.time())}: {e}")
     finally:

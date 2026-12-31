@@ -8,7 +8,7 @@ Read-only: the client refuses every request except GET and the OAuth token refre
 | ET | What |
 |---|---|
 | 09:29 to 16:16 | full-rate streams (collector/streams.py), in threads of the same process: quotes to the release `data-<day>`, sweep logs to `data/<day>/streams/` |
-| 09:30 to close | every minute: SPY 1-min bars (`spy_1m.csv`, every version in `spy_1m_seen.csv`), every 0DTE contract within ±$15 (`ticks.csv`), every 0DTE contract (`chain_1m/`), the `live` branch (`spy_1m.csv`, `ticks.csv`, `chain.csv`) |
+| 09:30 to close | every minute: SPY 1-min bars (`spy_1m.csv`, every version in `spy_1m_seen.csv`), every 0DTE contract within ±$15 (`ticks.csv`), every 0DTE contract (`chain_1m/`), the `live` branch (`spy_1m.csv`, `ticks.csv`) and `live-chain` (`chain.csv`: the latest full 0DTE sweep) |
 | 09:45 ... 15:45 | full-chain snapshot every 15 min (`intraday_quotes.csv`) |
 | close + 12 min | 1-min and 5-min bars of every 0DTE contract (`option_bars.csv.gz`), end-of-day quotes (`quotes.csv`), QQQ/IWM/VIX/SPX 1-min, next expiry quotes, SPY quote and book, fundamentals |
 | close + 16 min | streams stop; each stream's parts are joined into one release file (`data/<day>/streams/manifest.json`); completeness check |
