@@ -24,6 +24,7 @@ import requests
 HERE = Path(__file__).resolve().parent; sys.path.insert(0, str(HERE))
 from rh import API, SPY_CHAIN, ReadOnlySession, TOKEN_FILE
 
+T0 = time.time()   # process start: the waiting counts toward the job's 6 h limit
 ET = ZoneInfo("America/New_York"); OUT = Path(os.environ.get("FAST_OUT", "/tmp/fast"))
 LEVELS = [3, 2, 1.5, 1, 0.75, 0.5]
 
@@ -289,7 +290,7 @@ def next_window():
     if not p: print("no extended session within 5 h; the next day job restarts the chain"); return
     a, b = p
     while time.time() < a: time.sleep(min(60, a - time.time()))
-    stop = min(b, time.time() + 5.75 * 3600); until = datetime.fromtimestamp(stop, ET).strftime("%H:%M")
+    stop = min(b, T0 + 5.6 * 3600); until = datetime.fromtimestamp(stop, ET).strftime("%H:%M")
     import state
     state.pull(TOKEN_FILE)
     try: ext(until)
