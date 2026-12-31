@@ -27,6 +27,7 @@ concurrency:            # one Robinhood session at a time: the refresh token rot
 env:   # the Robinhood login secrets are given only to the jobs that talk to Robinhood (am, pm, manual), not to watch/paper jobs
   STATE_REPO: pwoo32/alpha-desk-state
   COLLECTOR_STATE: "1"
+  STREAMS: ${{ vars.STREAMS || 'on' }}   # Settings > Variables: STREAMS=off turns the full-rate streams off (minute files continue)
   PYTHONUNBUFFERED: "1"
 jobs:
   # A late GitHub cron (it has fired ~17 h late, e.g. Thursday's 09:00 at 02:00 Friday) must not start the paper jobs: they would
@@ -46,7 +47,7 @@ jobs:
     if: github.event_name == 'schedule' || inputs.part == 'day'
     runs-on: ubuntu-latest
     timeout-minutes: 360
-    env: { RH_TOKEN_KEY: "${{ secrets.RH_TOKEN_KEY }}", STATE_DEPLOY_KEY: "${{ secrets.STATE_DEPLOY_KEY }}" }
+    env: { RH_TOKEN_KEY: "${{ secrets.RH_TOKEN_KEY }}", STATE_DEPLOY_KEY: "${{ secrets.STATE_DEPLOY_KEY }}", GH_TOKEN: "${{ github.token }}" }   # GH_TOKEN: stream files -> the day's release
     outputs:
       market_open: ${{ steps.run.outputs.market_open }}
     steps:
@@ -63,7 +64,7 @@ jobs:
     if: always() && needs.am.outputs.market_open == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 300
-    env: { RH_TOKEN_KEY: "${{ secrets.RH_TOKEN_KEY }}", STATE_DEPLOY_KEY: "${{ secrets.STATE_DEPLOY_KEY }}" }
+    env: { RH_TOKEN_KEY: "${{ secrets.RH_TOKEN_KEY }}", STATE_DEPLOY_KEY: "${{ secrets.STATE_DEPLOY_KEY }}", GH_TOKEN: "${{ github.token }}" }   # GH_TOKEN: stream files -> the day's release
     steps:
       - uses: actions/checkout@v4
         with: { ref: main }   # latest data, not the commit the run started from (else the pm job's files clash with the am job's pushes)
@@ -77,6 +78,8 @@ jobs:
       - if: success()
         run: gh workflow run integration.yml --ref main -f check=replay || echo "could not start the import; its scheduled back-ups will run it"
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+      # Fails the job (GitHub emails the owner) if anything expected is missing: data/<day>/completeness.md says what.
+      - run: python collector/check.py "$(TZ=America/New_York date +%F)" --strict
   watch_am:   # fails (GitHub emails the owner) if the collector stops delivering during the session
     needs: gate
     if: needs.gate.outputs.paper == 'true' && (github.event_name == 'schedule' || inputs.part == 'day')
@@ -146,7 +149,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.part != 'day'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env: { RH_TOKEN_KEY: "${{ secrets.RH_TOKEN_KEY }}", STATE_DEPLOY_KEY: "${{ secrets.STATE_DEPLOY_KEY }}" }
+    env: { RH_TOKEN_KEY: "${{ secrets.RH_TOKEN_KEY }}", STATE_DEPLOY_KEY: "${{ secrets.STATE_DEPLOY_KEY }}", GH_TOKEN: "${{ github.token }}" }   # GH_TOKEN: stream files -> the day's release
     steps:
       - uses: actions/checkout@v4
         with: { ref: main }   # latest data, not the commit the run started from (else the pm job's files clash with the am job's pushes)
