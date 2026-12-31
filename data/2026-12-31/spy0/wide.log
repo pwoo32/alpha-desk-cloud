@@ -2,3 +2,4 @@
 09:53:22 SPY 2026-12-31: 650 contracts
 09:53:24 expired probe: {"expired_instruments_2026-12-30": 100, "sample": {"id": "3a6ee7ba-e95b-432e-8ec4-0627206715fc", "strike": "687.0000", "type": "put", "state": "expired"}, "bars_5minute_week": "238 bars 2026-12-28T14:30:00Z .. 2026-12-31T14:45:00Z", "bars_minute_day": "23 bars 2026-12-31T14:30:00Z .. 2026-12-31T14:52:00Z", "bars_hour_month": "123 bars 2026-12-01T15:00:00Z .. 2026-12-30T20:00:00Z", "bars_day_year":
 09:53:34 sweep 1 took 10.0s, gap 0.50s, batch 100, 429s 0
+09:58:38 sweep 31 took 10.0s, gap 0.50s, batch 100, 429s 0
