@@ -20,6 +20,7 @@ on:
         default: day
 permissions:
   contents: write
+  actions: write   # pm job starts integration.yml after the capture
 concurrency:            # one Robinhood session at a time: the refresh token rotates
   group: robinhood
   cancel-in-progress: false
@@ -71,6 +72,11 @@ jobs:
       - run: pip install -q requests cryptography
       - run: python collector/state.py pull
       - run: python collector/collect.py --part pm
+      # Start the evening import + replay right after the capture: GitHub's own 16:45 cron for it has run hours late.
+      # (workflow_dispatch is the one event a job's GITHUB_TOKEN may start; integration.yml's own crons stay as back-ups.)
+      - if: success()
+        run: gh workflow run integration.yml --ref main -f check=replay || echo "could not start the import; its scheduled back-ups will run it"
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
   watch_am:   # fails (GitHub emails the owner) if the collector stops delivering during the session
     needs: gate
     if: needs.gate.outputs.paper == 'true' && (github.event_name == 'schedule' || inputs.part == 'day')
