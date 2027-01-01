@@ -26,7 +26,7 @@ def main():
                    throttles={s.name: s.n429 for s in hub.streams if s.n429}, states={s.name: s.state[:30] for s in hub.streams if s.state != "running"},
                    disk_mb=round(sum(p.stat().st_size for p in td.rglob("*") if p.is_file()) / 1e6))
         print("MINUTE", json.dumps(row), flush=True); out.append(row); last = (now, cpu, st)
-        for p in td.rglob("*.csv.gz"): p.unlink()   # like the uploads: keep the disk flat
+        for p in td.rglob("[0-9]*.csv.gz"): p.unlink()   # like the uploads: keep the disk flat
     hub.finish(30)
     tot = {s.name: dict(sweeps=s.n_sweeps, errors=s.errors, throttles=s.n429, contracts=s.info.get("contracts")) for s in hub.streams}
     dur = time.time() - t0

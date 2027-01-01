@@ -17,4 +17,4 @@ jobs:
       - run: pip install -q requests cryptography
       - run: nproc; free -m; df -h /
       - run: while [ "$(TZ=America/New_York date +%H%M)" -lt 2003 ]; do sleep 60; done
-      - run: python collector/state.py pull && python collector/loadtest.py --day 2027-01-04 --minutes 20
+      - run: python collector/state.py pull && python collector/loadtest.py --day 2027-01-04 --minutes 20  # rerun 1
