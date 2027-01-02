@@ -7,6 +7,10 @@ During the session (one tick ~5 s after every minute):
   chain_1m/<HHMM>.csv.gz  EVERY 0DTE contract every minute, all quote fields (greeks, volume, OI, last trade, high/low); one
                       gzipped part per push (~30 min) so nothing is rewritten and a killed job loses at most one part
   intraday_quotes.csv full-chain snapshot (bid/ask/sizes/mark/IV/greeks/OI/volume) every 15 min, 09:45-15:45 ET
+  streams/            full-rate quote streams (collector/streams.py): every SPY 0DTE contract every 5 s with all of Robinhood's
+                      fields, the SPY/QQQ/IWM Level 2 book, index values, the next SPY expiry, SPXW 0DTE, QQQ/IWM and every later SPY
+                      expiration. The quote files go to the GitHub release data-<day> (collector/release.py); the per-sweep logs
+                      (<stream>_sweeps.csv), status.json and, after the close, manifest.json are committed here
 After the close (+12 min):
   option_bars.csv.gz  1-minute and 5-minute bars (with volume) of every listed 0DTE contract
   quotes.csv          end-of-day quote snapshot of every 0DTE contract (all fields)
@@ -129,6 +133,7 @@ GIT_LOCK = threading.Lock()   # the main push and the live-branch publish never 
 LIVE_MIN = 15                  # minutes of ticks kept on the live branch
 RECENT = collections.deque()   # (snap_ts, rows) of the last LIVE_MIN minutes
 LIVE_BUSY = threading.Event()
+LIVE_HUB = [None]              # the running streams.Hub, so the live branch can carry the latest full 0DTE sweep
 
 
 def git_in(args, data):
@@ -137,10 +142,23 @@ def git_in(args, data):
     return r.stdout.strip()
 
 
+def _force_commit(files, branch, msg):
+    """Force-push a one-commit branch holding `files` [(name, text)]. Git plumbing only: work tree, index and main untouched."""
+    ent = [f"100644 blob {git_in(['hash-object', '-w', '--stdin'], text)}\t{name}" for name, text in files]
+    tree = git_in(["mktree"], "\n".join(ent) + "\n")
+    env = dict(os.environ, GIT_AUTHOR_NAME="collector", GIT_AUTHOR_EMAIL="collector@users.noreply.github.com",
+               GIT_COMMITTER_NAME="collector", GIT_COMMITTER_EMAIL="collector@users.noreply.github.com")
+    c = subprocess.run(["git", "commit-tree", tree, "-m", msg], cwd=ROOT, env=env, capture_output=True, text=True)
+    if c.returncode: raise RuntimeError(c.stderr.strip())
+    r = subprocess.run(["git", "push", "-q", "-f", "origin", f"{c.stdout.strip()}:refs/heads/{branch}"], cwd=ROOT, capture_output=True, text=True, timeout=50)
+    if r.returncode: raise RuntimeError(r.stderr.strip())
+
+
 def publish_live(D):
     """Force-push a one-commit branch 'live' with today's SPY 1-min bars and the last LIVE_MIN minutes of ticks, every minute, so
-    downstream jobs can read the session in near real time (main is only pushed every 30 min). Git plumbing only: the working tree,
-    index and main are untouched. Best effort: a failure is logged and the next minute tries again."""
+    downstream jobs can read the session in near real time (main is only pushed every 30 min). Then, separately so the paper
+    runner's 'live' fetch stays small, the branch 'live-chain' with chain.csv: the latest full sweep of every 0DTE contract with
+    all of Robinhood's fields (streams.py). Best effort: a failure is logged and the next minute tries again."""
     if LIVE_BUSY.is_set() or not GIT_LOCK.acquire(blocking=False): return
     LIVE_BUSY.set()
     try:
@@ -148,16 +166,11 @@ def publish_live(D):
         for _, rows in list(RECENT): w.writerows(rows)
         spy = (D.dir / "spy_1m.csv").read_text() if (D.dir / "spy_1m.csv").exists() else ",".join(BAR_COLS) + "\n"
         meta = json.dumps(dict(day=D.day, published_utc=utc(time.time()), minutes=len(RECENT))) + "\n"
-        ent = []
-        for name, text in (("day.json", meta), ("spy_1m.csv", spy), ("ticks.csv", buf.getvalue())):
-            ent.append(f"100644 blob {git_in(['hash-object', '-w', '--stdin'], text)}\t{name}")
-        tree = git_in(["mktree"], "\n".join(ent) + "\n")
-        env = dict(os.environ, GIT_AUTHOR_NAME="collector", GIT_AUTHOR_EMAIL="collector@users.noreply.github.com",
-                   GIT_COMMITTER_NAME="collector", GIT_COMMITTER_EMAIL="collector@users.noreply.github.com")
-        c = subprocess.run(["git", "commit-tree", tree, "-m", f"live {D.day} {hm(time.time())}"], cwd=ROOT, env=env, capture_output=True, text=True)
-        if c.returncode: raise RuntimeError(c.stderr.strip())
-        r = subprocess.run(["git", "push", "-q", "-f", "origin", f"{c.stdout.strip()}:refs/heads/live"], cwd=ROOT, capture_output=True, text=True, timeout=50)
-        if r.returncode: raise RuntimeError(r.stderr.strip())
+        _force_commit([("day.json", meta), ("spy_1m.csv", spy), ("ticks.csv", buf.getvalue())], "live", f"live {D.day} {hm(time.time())}")
+        hub = LIVE_HUB[0]; last = getattr(hub.streams[0], "latest", None) if hub and hub.streams else None
+        if last:
+            cb = io.StringIO(); cw = csv.DictWriter(cb, list(last[0]), extrasaction="ignore"); cw.writeheader(); cw.writerows(last)
+            _force_commit([("day.json", meta), ("chain.csv", cb.getvalue())], "live-chain", f"live chain {D.day} {hm(time.time())}")
     except Exception as e:
         D.log(f"live publish failed {hm(time.time())}: {e}")
     finally:
@@ -204,10 +217,63 @@ def sleep_until(ts):
     while (d := ts - time.time()) > 0: time.sleep(min(d, 30))
 
 
-def loop(rh, D, start, stop):
-    """Tick every minute (5 s after the boundary) from max(start, now) to stop; push every 30 min and at the end."""
+UPLOADED = set()
+
+
+def upload_parts(D, parts):
+    """Send sealed stream parts to the day's release. A failure is logged; the parts stay on disk and the next call retries them."""
+    import release
+    todo = [Path(p) for p in sorted({str(x) for x in parts} | {str(q) for q in (D.dir / "streams").glob("*/[0-9]*.csv.gz")}) if str(p) not in UPLOADED]
+    if not todo: return
+    try:
+        asset = release.upload(D.day, todo); UPLOADED.update(str(p) for p in todo)
+        hub = LIVE_HUB[0]; rows = hub.part_rows if hub else {}
+        append_csv(D.dir / "streams" / "uploads.csv", ["asset", "stream", "part", "rows", "bytes"],
+                   [dict(asset=asset, stream=p.parent.name, part=p.name, rows=rows.get(str(p), ""), bytes=p.stat().st_size) for p in todo])
+        for p in todo: p.unlink(missing_ok=True)   # in the release now; frees the runner's disk
+    except Exception as e:
+        D.log(f"stream upload failed ({len(todo)} parts kept for the next try): {e}")
+
+
+UPLOAD_LOCK = threading.Lock()
+
+
+def _upload_bg(D, parts):
+    if not UPLOAD_LOCK.acquire(blocking=False): return   # the next flush picks these up
+    try: upload_parts(D, parts)
+    finally: UPLOAD_LOCK.release()
+
+
+def start_streams(rh, D):
+    if os.environ.get("STREAMS", "on") == "off":   # kill switch: repository variable STREAMS=off leaves only the minute collection
+        D.log("streams off (STREAMS=off)"); return None
+    try:
+        import streams
+        hub = streams.Hub(rh, D.day, D.dir, D.log); hub.start(); return hub
+    except Exception as e:
+        D.log(f"streams not started: {e}"); return None
+
+
+def stop_streams(D, hub):
+    if not hub: return
+    try:
+        hub.finish()
+    except Exception as e:
+        D.log(f"streams stop: {e}")
+    with UPLOAD_LOCK:
+        for k in range(3):
+            upload_parts(D, [])
+            if not [p for p in (D.dir / "streams").glob("*/[0-9]*.csv.gz") if str(p) not in UPLOADED]: break
+            time.sleep(20)
+
+
+def loop(rh, D, start, stop, keep_streams=False):
+    """Tick every minute (5 s after the boundary) from max(start, now) to stop; push every 30 min and at the end. The full-rate
+    streams run beside the minute ticks in threads and are sealed + uploaded every 5 min."""
     insts = rh.option_instruments(D.day)
     if not insts: D.log("no 0DTE contracts listed today"); return
+    sleep_until(D.at(start, -60))   # streams start a minute before the first tick
+    hub = start_streams(rh, D); LIVE_HUB[0] = hub; last_part = time.time()
     key = {i["id"]: (i["type"], i["strike"]) for i in insts}
     D.log(f"{len(insts)} 0DTE contracts; ticking {start}-{stop} ET")
     snaps = {s for s in SNAPS if D.at(s) < time.time()}; t = max(D.at(start, 5), time.time()); last_push = time.time(); errors = 0
@@ -239,10 +305,21 @@ def loop(rh, D, start, stop):
         except Exception as e:
             errors += 1; D.log(f"tick error {hm(time.time())}: {e}")
             if errors > 60: D.log("too many errors, stopping the loop early"); break
+        if hub and time.time() - last_part > 300:
+            try: threading.Thread(target=_upload_bg, args=(D, hub.flush()), daemon=True).start()
+            except Exception as e: D.log(f"stream flush failed: {e}")
+            last_part = time.time()
         if time.time() - last_push > 1800:
+            try:
+                import check
+                r = check.run(D.day, upto=hm(time.time() - 120))
+                if r["gaps"]: D.log(f"completeness {r['verdict']}: " + " | ".join(r["gaps"])[:600])
+            except Exception as e: D.log(f"completeness check failed to run: {e}")
             push(D, f"SPY 0DTE data {D.day} {hm(time.time())}"); last_push = time.time()
         t = (int(time.time() // 60) + 1) * 60 + 5
     D.log(f"loop done at {hm(time.time())} ({errors} tick errors)")
+    if keep_streams: push(D, f"SPY 0DTE data {D.day} {hm(time.time())}"); return hub   # SPY/QQQ/IWM options trade until 16:15
+    stop_streams(D, hub); LIVE_HUB[0] = None
     push(D, f"SPY 0DTE data {D.day} {hm(time.time())}")
 
 
@@ -348,8 +425,27 @@ def capture(rh, D):
         (out / "SPY_quote.json").write_text(json.dumps(o)); return "ok"
     step("spy_quote", spy_quote)
     step("spy_book", lambda: ((out / "SPY_book.json").write_text(json.dumps(rh.price_book("SPY"))), "ok")[1])
+
+    def fundamentals():   # daily: market cap, volume, average volume, 52-week range, P/E, ... of the stream's equity list
+        from streams import EQUITIES
+        j = rh.get("/fundamentals/", {"symbols": ",".join(EQUITIES)}); rows = [dict(symbol=s, **(r or {})) for s, r in zip(EQUITIES, j.get("results", []))]
+        cols = []
+        for r in rows: cols += [c for c in r if c not in cols]
+        return write_csv(out / "fundamentals.csv", cols, rows)
+    step("fundamentals", fundamentals)
     (out / "capture_done.txt").write_text(json.dumps(res, indent=1) + "\n")
     return res
+
+
+def finish_day(D):
+    """After the streams stop: completeness check, push. (The parts stay as tars in the release: a day is several GB, too big to
+    re-join on a runner; `python collector/release.py consolidate <day>` can join a small day.)"""
+    try:
+        import check
+        rep = check.run(D.day); D.log(f"completeness: {rep['verdict']}")
+    except Exception as e:
+        D.log(f"completeness check failed to run: {e}")
+    push(D, f"SPY 0DTE data {D.day} streams + completeness")
 
 
 def main():
@@ -379,7 +475,7 @@ def main():
     except AuthError as e:
         D.log(f"ROBINHOOD LOGIN NEEDED: {e}"); (D.dir / "auth_failed.txt").write_text(str(e) + "\n"); push(D, f"SPY 0DTE data {day}: login needed"); sys.exit(2)
     if a.part == "capture":
-        capture(rh, D); push(D, f"SPY 0DTE data {day} capture"); return
+        capture(rh, D); push(D, f"SPY 0DTE data {day} capture"); finish_day(D); return
     is_open, close = hours(rh, day)
     if not is_open: print("market closed today"); return
     (D.dir / f"started_{a.part}.txt").write_text(f"{datetime.now(ET).strftime('%H:%M:%S')} ET, close {close}\n"); push(D, f"SPY 0DTE data {day} {a.part} start")
@@ -387,10 +483,13 @@ def main():
         with open(os.environ["GITHUB_OUTPUT"], "a") as fh: fh.write("market_open=true\n")
     if a.part == "am":
         loop(rh, D, "09:30", min(HANDOFF, close)); return
-    if close > HANDOFF: loop(rh, D, HANDOFF, close)
+    hub = loop(rh, D, HANDOFF, close, keep_streams=True) if close > HANDOFF else None
     cm = int(close[:2]) * 60 + int(close[3:]) + 12
     sleep_until(D.at(f"{cm // 60:02d}:{cm % 60:02d}"))
     capture(rh, D); push(D, f"SPY 0DTE data {day} capture")
+    sleep_until(D.at(f"{(cm + 4) // 60:02d}:{(cm + 4) % 60:02d}"))   # streams run to close + 16 min (ETF options trade to 16:15)
+    stop_streams(D, hub); LIVE_HUB[0] = None
+    finish_day(D)
 
 
 if __name__ == "__main__":

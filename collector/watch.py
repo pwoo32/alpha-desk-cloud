@@ -30,6 +30,7 @@ def main():
     close = HALF.get(day, "16:00"); at = lambda hm: datetime.fromisoformat(f"{day}T{hm}:00").replace(tzinfo=ET).timestamp()
     part = sys.argv[1] if len(sys.argv) > 1 else "all"   # am / pm: a hosted job may run 6 h at most, so the day is two jobs
     todo = [c for c in CHECKS if c < close and at(c) + 600 > time.time() and (part == "all" or (part == "am") == (c <= "12:40"))]
+    flagged = []
     for c in todo:
         while time.time() < at(c): time.sleep(min(60, at(c) - time.time()))
         started = get(f"data/{day}/started_am.txt") or get(f"data/{day}/started_pm.txt")
@@ -37,6 +38,9 @@ def main():
         age = time.time() - datetime.fromisoformat(m["published_utc"].replace("Z", "+00:00")).timestamp() if m.get("published_utc") else 1e9
         ok = started is not None and m.get("day") == day and age < 600
         print(f"{c} ET: start marker {'yes' if started else 'NO'}, live branch day {m.get('day')}, last publish {age / 60:.0f} min ago -> {'ok' if ok else 'PROBLEM'}", flush=True)
+        comp = get(f"data/{day}/completeness.json"); cj = json.loads(comp) if comp else {}
+        if cj.get("gaps") and cj["gaps"] != (flagged[-1] if flagged else None):
+            flagged.append(cj["gaps"]); print(f"{c} ET: DATA GAPS through {cj.get('through_et')} ET: " + " | ".join(cj["gaps"]), flush=True)
         if not ok:
             for t in range(3):   # give a hand-off or a slow push a few minutes before raising the alarm
                 time.sleep(120); meta = get("day.json", "live"); m = json.loads(meta) if meta else {}
@@ -45,6 +49,8 @@ def main():
             if not ok:
                 sys.exit(f"COLLECTOR NOT DELIVERING at {c} ET on {day}: last live publish {age / 60:.0f} min ago. "
                          f"Re-run: Actions > collect > Run workflow (day). Paper trading depends on this data.")
+    if flagged:   # gaps don't stop the watch early (it still has to catch a dead collector); they fail it at the end
+        sys.exit(f"DATA GAPS on {day} (data/{day}/completeness.md): " + " | ".join(flagged[-1]))
     print("session watched; collector delivered all day")
 
 
